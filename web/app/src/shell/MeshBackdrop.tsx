@@ -248,6 +248,7 @@ export function MeshBackdrop({ artworkUrl, playing }: { artworkUrl: string | nul
     let drawn = -Infinity;
     const tick = (now: number) => {
       frame = 0;
+      if (document.hidden) return;
       if (animate) s.seconds += Math.min(now - last, 100) / 1000;
       last = now;
       const fade = Math.min(1, (now - s.fadeStart) / FADE_MS);
@@ -259,11 +260,15 @@ export function MeshBackdrop({ artworkUrl, playing }: { artworkUrl: string | nul
       if (animate || fade < 1) frame = requestAnimationFrame(tick);
     };
     s.wake = () => {
-      if (!frame) {
+      if (!frame && !document.hidden) {
         last = performance.now();
         frame = requestAnimationFrame(tick);
       }
     };
+    const onVisibility = () => {
+      if (!document.hidden) s.wake();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     // A paused mesh still has to follow the window's size.
     const resized = new ResizeObserver(() => s.wake());
     resized.observe(el);
@@ -275,6 +280,7 @@ export function MeshBackdrop({ artworkUrl, playing }: { artworkUrl: string | nul
     s.wake();
     return () => {
       cancelAnimationFrame(frame);
+      document.removeEventListener('visibilitychange', onVisibility);
       resized.disconnect();
       el.removeEventListener('webglcontextlost', lost);
       renderer.dispose();

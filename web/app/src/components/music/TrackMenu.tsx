@@ -1,8 +1,9 @@
 import {
   Check,
+  ChevronLeft,
+  ChevronRight,
   Disc,
   Download,
-  FileDown,
   Heart,
   Image as ImageIcon,
   Info,
@@ -19,22 +20,9 @@ import {
   User,
   Users,
 } from 'lucide-react';
-import { useCallback, useContext, useState, type ComponentProps } from 'react';
+import { useCallback, useState } from 'react';
 import { useNavigate } from 'react-router';
-import type { MenuPlacement } from '@/components/Menu';
-import {
-  GlassMenu,
-  GlassMenuContent,
-  GlassMenuGroup,
-  GlassMenuItem,
-  GlassMenuLabel,
-  GlassMenuSeparator,
-  GlassMenuSub,
-  GlassMenuSubContent,
-  GlassMenuSubTrigger,
-  GlassMenuTrigger,
-} from '@/components/liquid-glass/glass-menu';
-import { GlassPopupAnchor, GlassPopupContext } from '@/components/liquid-glass/glass-popup';
+import { Menu, MenuHeader, MenuItem, type MenuPlacement, MenuSeparator } from '@/components/Menu';
 import {
   useAddToPlaylist,
   useLikeStatus,
@@ -45,34 +33,37 @@ import {
 import type { Track } from '@/data/music/types';
 import { useDownloads } from '@/data/download/useDownloads';
 import { usePinnedStore } from '@/data/pinned/pinnedStore';
-import { exportTrackFile } from '@/playback/download';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { albumHref, artistHref, formatDuration } from './links';
 
-function PlaylistChoices({ videoId, onDone }: { videoId: string; onDone: () => void }) {
+function PlaylistChoices({ videoId, onDone, onBack }: { videoId: string; onDone: () => void; onBack: () => void }) {
   const options = usePlaylistOptions(videoId, true);
   const add = useAddToPlaylist();
   return (
-    <GlassMenuGroup>
-      <GlassMenuLabel>Add to Playlist</GlassMenuLabel>
+    <>
+      <MenuItem icon={<ChevronLeft size={14} />} onSelect={onBack}>
+        Back
+      </MenuItem>
+      <MenuSeparator />
+      <MenuHeader>Add to Playlist</MenuHeader>
       {options.isPending && (
-        <GlassMenuItem disabled onSelect={() => {}}>
+        <MenuItem disabled onSelect={() => {}}>
           Loading…
-        </GlassMenuItem>
+        </MenuItem>
       )}
       {options.isError && (
-        <GlassMenuItem disabled onSelect={() => {}}>
+        <MenuItem disabled onSelect={() => {}}>
           Couldn’t load your playlists
-        </GlassMenuItem>
+        </MenuItem>
       )}
       {options.data?.length === 0 && (
-        <GlassMenuItem disabled onSelect={() => {}}>
+        <MenuItem disabled onSelect={() => {}}>
           No playlists yet
-        </GlassMenuItem>
+        </MenuItem>
       )}
       {options.data?.map((option) => (
-        <GlassMenuItem
+        <MenuItem
           key={option.playlistId}
           onSelect={() => {
             add.mutate({ playlistId: option.playlistId, videoId });
@@ -80,77 +71,76 @@ function PlaylistChoices({ videoId, onDone }: { videoId: string; onDone: () => v
           }}
         >
           {option.title}
-        </GlassMenuItem>
+        </MenuItem>
       ))}
-    </GlassMenuGroup>
+    </>
   );
 }
 
-function TrackDetailsView({ track }: { track: Track }) {
+function TrackDetailsView({ track, onBack }: { track: Track; onBack: () => void }) {
   return (
-    <GlassMenuGroup>
-      <GlassMenuLabel>Song Info</GlassMenuLabel>
-      <div className="px-3 py-1.5 flex flex-col gap-1.5 text-[12px]">
+    <>
+      <MenuItem icon={<ChevronLeft size={14} />} onSelect={onBack}>
+        Back
+      </MenuItem>
+      <MenuSeparator />
+      <MenuHeader>Song Info</MenuHeader>
+      <div className="px-2 py-1.5 flex flex-col gap-2 type-callout">
         <div>
-          <span className="opacity-55 block text-[10px] uppercase tracking-wider font-semibold">Title</span>
-          <span className="font-medium">{track.title}</span>
+          <span className="text-secondary block text-xs uppercase tracking-wider font-semibold">Title</span>
+          <span className="text-primary font-medium">{track.title}</span>
         </div>
         <div>
-          <span className="opacity-55 block text-[10px] uppercase tracking-wider font-semibold">Artist</span>
-          <span>{track.artists.map((a) => a.name).join(', ') || 'Unknown'}</span>
+          <span className="text-secondary block text-xs uppercase tracking-wider font-semibold">Artist</span>
+          <span className="text-primary">{track.artists.map((a) => a.name).join(', ') || 'Unknown'}</span>
         </div>
         {track.album?.name && (
           <div>
-            <span className="opacity-55 block text-[10px] uppercase tracking-wider font-semibold">Album</span>
-            <span>{track.album.name}</span>
+            <span className="text-secondary block text-xs uppercase tracking-wider font-semibold">Album</span>
+            <span className="text-primary">{track.album.name}</span>
           </div>
         )}
         {track.durationSec && (
           <div>
-            <span className="opacity-55 block text-[10px] uppercase tracking-wider font-semibold">Duration</span>
-            <span>{formatDuration(track.durationSec)}</span>
+            <span className="text-secondary block text-xs uppercase tracking-wider font-semibold">Duration</span>
+            <span className="text-primary">{formatDuration(track.durationSec)}</span>
           </div>
         )}
         <div>
-          <span className="opacity-55 block text-[10px] uppercase tracking-wider font-semibold">YouTube ID</span>
-          <span className="font-mono text-[11px] select-all">{track.videoId}</span>
+          <span className="text-secondary block text-xs uppercase tracking-wider font-semibold">YouTube ID</span>
+          <span className="text-primary font-mono text-xs select-all">{track.videoId}</span>
         </div>
       </div>
-    </GlassMenuGroup>
+    </>
   );
 }
 
 /** Favorite and Add to Playlist: the account's actions, signed in only. */
-function AccountItems({ track, onClose }: { track: Track; onClose: () => void }) {
+function AccountItems({ track, onClose, onPlaylists }: { track: Track; onClose: () => void; onPlaylists: () => void }) {
   const status = useLikeStatus(track.videoId);
   const setLiked = useSetLiked();
   const liked = status.data === 'LIKE';
   return (
     <>
-      <GlassMenuItem
+      <MenuItem
+        icon={<Heart size={15} fill={liked ? '#ef4444' : 'none'} className={liked ? 'text-red-500' : 'text-current'} />}
         disabled={status.isPending}
         onSelect={() => {
           setLiked.mutate({ videoId: track.videoId, liked: !liked });
           onClose();
         }}
       >
-        <Heart size={15} fill={liked ? '#ef4444' : 'none'} className={liked ? 'text-red-500' : 'text-current'} />
         {liked ? 'Unlike' : 'Like'}
-      </GlassMenuItem>
-      <GlassMenuSub>
-        <GlassMenuSubTrigger>
-          <ListPlus size={15} />
-          Add to Playlist
-        </GlassMenuSubTrigger>
-        <GlassMenuSubContent className={`${compactMenuClasses} max-w-64`}>
-          <PlaylistChoices videoId={track.videoId} onDone={onClose} />
-        </GlassMenuSubContent>
-      </GlassMenuSub>
+      </MenuItem>
+      <MenuItem icon={<ListPlus size={15} />} trailing={<ChevronRight size={14} />} onSelect={onPlaylists}>
+        Add to Playlist
+      </MenuItem>
     </>
   );
 }
 
 function TrackMenuItems({ track, onClose }: { track: Track; onClose: () => void }) {
+  const [view, setView] = useState<'main' | 'playlists' | 'details'>('main');
   const [copied, setCopied] = useState(false);
   const isDownloaded = useDownloads((s) => s.isDownloaded(track.videoId));
   const isDownloading = useDownloads((s) => s.isDownloading(track.videoId));
@@ -160,6 +150,14 @@ function TrackMenuItems({ track, onClose }: { track: Track; onClose: () => void 
   const signedIn = useSignedIn();
   const isPinned = usePinnedStore((s) => s.isPinned(track.videoId));
   const togglePin = usePinnedStore((s) => s.togglePin);
+
+  if (view === 'playlists') {
+    return <PlaylistChoices videoId={track.videoId} onDone={onClose} onBack={() => setView('main')} />;
+  }
+
+  if (view === 'details') {
+    return <TrackDetailsView track={track} onBack={() => setView('main')} />;
+  }
 
   const { playNext, addToQueue } = usePlayer.getState();
   const primaryArtist = track.artists[0];
@@ -226,24 +224,13 @@ function TrackMenuItems({ track, onClose }: { track: Track; onClose: () => void 
   const handleToggleDownload = async () => {
     if (isDownloading) return;
     if (isDownloaded) {
+      onClose();
       await remove(track.videoId);
-      onClose();
     } else {
-      try {
-        await download(track);
-        onClose();
-      } catch {
-        // Handled in store
-      }
-    }
-  };
-
-  const handleExportAudio = async () => {
-    try {
-      await exportTrackFile(track);
       onClose();
-    } catch {
-      // Handled
+      void download(track).catch(() => {
+        // Error is logged in trackLog by useDownloads
+      });
     }
   };
 
@@ -268,139 +255,106 @@ function TrackMenuItems({ track, onClose }: { track: Track; onClose: () => void 
 
   return (
     <>
-      <GlassMenuItem onSelect={() => (onClose(), playNext([track]))}>
-        <ListStart size={15} />
+      <MenuItem icon={<ListStart size={15} />} onSelect={() => (onClose(), playNext([track]))}>
         Play Next
-      </GlassMenuItem>
-      <GlassMenuItem onSelect={() => (onClose(), addToQueue([track]))}>
-        <ListEnd size={15} />
+      </MenuItem>
+      <MenuItem icon={<ListEnd size={15} />} onSelect={() => (onClose(), addToQueue([track]))}>
         Add to Queue
-      </GlassMenuItem>
-      <GlassMenuItem onSelect={handleStartRadio}>
-        <Radio size={15} />
+      </MenuItem>
+      <MenuItem icon={<Radio size={15} />} onSelect={handleStartRadio}>
         Start Radio
-      </GlassMenuItem>
+      </MenuItem>
 
-      <GlassMenuSeparator />
+      <MenuSeparator />
 
       {signedIn ? (
-        <AccountItems track={track} onClose={onClose} />
+        <AccountItems track={track} onClose={onClose} onPlaylists={() => setView('playlists')} />
       ) : (
         <>
-          <GlassMenuItem onSelect={() => (onClose(), navigate('/settings'))}>
-            <Heart size={15} />
+          <MenuItem icon={<Heart size={15} />} onSelect={() => (onClose(), navigate('/settings'))}>
             Sign in to Like
-          </GlassMenuItem>
-          <GlassMenuItem onSelect={() => (onClose(), navigate('/settings'))}>
-            <ListPlus size={15} />
+          </MenuItem>
+          <MenuItem icon={<ListPlus size={15} />} onSelect={() => (onClose(), navigate('/settings'))}>
             Sign in for Playlists
-          </GlassMenuItem>
+          </MenuItem>
         </>
       )}
 
-      {(primaryArtist?.id || track.album?.id) && <GlassMenuSeparator />}
+      {(primaryArtist?.id || track.album?.id) && <MenuSeparator />}
 
       {primaryArtist?.id && (
-        <GlassMenuItem
+        <MenuItem
+          icon={<User size={15} />}
           onSelect={() => {
             onClose();
             const href = artistHref(primaryArtist.id);
             if (href) navigate(href);
           }}
         >
-          <User size={15} />
           Go to Artist
-        </GlassMenuItem>
+        </MenuItem>
       )}
       {track.album?.id && (
-        <GlassMenuItem
+        <MenuItem
+          icon={<Disc size={15} />}
           onSelect={() => {
             onClose();
             const href = albumHref(track.album?.id ?? null);
             if (href) navigate(href);
           }}
         >
-          <Disc size={15} />
           Go to Album
-        </GlassMenuItem>
+        </MenuItem>
       )}
 
-      <GlassMenuSeparator />
+      <MenuSeparator />
 
-      <GlassMenuItem onSelect={handleViewLyrics}>
-        <MessageSquareQuote size={15} />
+      <MenuItem icon={<MessageSquareQuote size={15} />} onSelect={handleViewLyrics}>
         View Lyrics
-      </GlassMenuItem>
-      <GlassMenuItem onSelect={handleListenTogether}>
-        <Users size={15} />
+      </MenuItem>
+      <MenuItem icon={<Users size={15} />} onSelect={handleListenTogether}>
         Listen Together
-      </GlassMenuItem>
+      </MenuItem>
 
-      <GlassMenuSeparator />
+      <MenuSeparator />
 
-      <GlassMenuItem
-        destructive={isDownloaded && !isDownloading}
+      <MenuItem
+        icon={
+          isDownloading ? (
+            <Loader2 size={15} className="animate-spin text-key" />
+          ) : isDownloaded ? (
+            <Trash2 size={15} className="text-red-400" />
+          ) : (
+            <Download size={15} />
+          )
+        }
         onSelect={handleToggleDownload}
         disabled={isDownloading}
       >
-        {isDownloading ? (
-          <Loader2 size={15} className="animate-spin text-key" />
-        ) : isDownloaded ? (
-          <Trash2 size={15} />
-        ) : (
-          <Download size={15} />
-        )}
         {isDownloading
           ? 'Downloading…'
           : isDownloaded
             ? 'Remove download'
             : 'Download'}
-      </GlassMenuItem>
-      <GlassMenuItem onSelect={handleExportAudio}>
-        <FileDown size={15} />
-        Export Audio File
-      </GlassMenuItem>
-      <GlassMenuItem onSelect={handleTogglePin}>
-        <Pin size={15} className={isPinned ? 'text-key fill-key' : ''} />
+      </MenuItem>
+      <MenuItem
+        icon={<Pin size={15} className={isPinned ? 'text-key fill-key' : ''} />}
+        onSelect={handleTogglePin}
+      >
         {isPinned ? 'Unpin from Listen again' : 'Pin to Listen again'}
-      </GlassMenuItem>
-      <GlassMenuItem closeOnSelect={false} onSelect={handleShare}>
-        <Share2 size={15} />
+      </MenuItem>
+      <MenuItem icon={<Share2 size={15} />} onSelect={handleShare}>
         {copied ? 'Link Copied!' : 'Share Song'}
-      </GlassMenuItem>
+      </MenuItem>
       {track.thumbnail && (
-        <GlassMenuItem onSelect={handleDownloadArtwork}>
-          <ImageIcon size={15} />
+        <MenuItem icon={<ImageIcon size={15} />} onSelect={handleDownloadArtwork}>
           Download Artwork
-        </GlassMenuItem>
+        </MenuItem>
       )}
-      <GlassMenuSub>
-        <GlassMenuSubTrigger>
-          <Info size={15} />
-          Song Credits &amp; Info
-        </GlassMenuSubTrigger>
-        <GlassMenuSubContent className={`${compactMenuClasses} max-w-72`}>
-          <TrackDetailsView track={track} />
-        </GlassMenuSubContent>
-      </GlassMenuSub>
+      <MenuItem icon={<Info size={15} />} trailing={<ChevronRight size={14} />} onSelect={() => setView('details')}>
+        Song Credits & Info
+      </MenuItem>
     </>
-  );
-}
-
-const compactMenuClasses =
-  '!min-w-[165px] !rounded-xl !p-1 !text-[12px] [&_[role=menuitem]]:!h-7 [&_[role=menuitem]]:!gap-2 [&_[role=menuitem]]:!rounded-lg [&_[role=menuitem]]:!px-2 [&_svg]:!size-3.5 [&_[role=separator]]:!mx-2 [&_[role=separator]]:!my-0.5';
-
-function TrackMenuButton({ className = '', children, ...props }: ComponentProps<'button'>) {
-  const popup = useContext(GlassPopupContext);
-  return (
-    <button
-      data-glass-host=""
-      {...props}
-      className={`${className} [&:not([data-open])>canvas]:!opacity-0`}
-    >
-      {popup && <GlassPopupAnchor popup={popup} />}
-      <span className="inline-flex items-center justify-center">{children}</span>
-    </button>
   );
 }
 
@@ -417,55 +371,29 @@ export function TrackMenu({
   className?: string;
   placement?: MenuPlacement;
 }) {
-  const [engaged, setEngaged] = useState(false);
-  const [open, setOpen] = useState(false);
-  const close = useCallback(() => setOpen(false), []);
-  const side = placement === 'above-start' ? 'top' : 'bottom';
-  const align = placement === 'above-start' ? 'start' : 'end';
-
-  if (!engaged) {
-    return (
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const close = useCallback(() => setAnchor(null), []);
+  return (
+    <>
       <button
-        type="button"
         className={className}
         aria-label={`More options for ${track.title}`}
         aria-haspopup="menu"
-        aria-expanded={false}
-        onPointerEnter={() => setEngaged(true)}
-        onFocus={() => setEngaged(true)}
+        aria-expanded={anchor !== null}
+        data-open={anchor !== null || undefined}
         onClick={(event) => {
           event.stopPropagation();
-          setEngaged(true);
-          setOpen(true);
+          setAnchor(anchor ? null : event.currentTarget);
         }}
         onDoubleClick={(event) => event.stopPropagation()}
       >
         <MoreHorizontal size={18} strokeWidth={2} />
       </button>
-    );
-  }
-
-  return (
-    <GlassMenu open={open} onOpenChange={setOpen}>
-      <GlassMenuTrigger asChild>
-        <TrackMenuButton
-          type="button"
-          className={className}
-          aria-label={`More options for ${track.title}`}
-          onClick={(event) => event.stopPropagation()}
-          onDoubleClick={(event) => event.stopPropagation()}
-        >
-          <MoreHorizontal size={18} strokeWidth={2} />
-        </TrackMenuButton>
-      </GlassMenuTrigger>
-      <GlassMenuContent
-        side={side}
-        align={align}
-        aria-label={track.title}
-        className={`${compactMenuClasses} [&_[data-glass-list]]:!max-h-[min(340px,60vh)] [&_[data-glass-list]]:!overflow-y-auto [&_[data-glass-list]]:overscroll-contain`}
-      >
-        <TrackMenuItems track={track} onClose={close} />
-      </GlassMenuContent>
-    </GlassMenu>
+      {anchor && (
+        <Menu anchor={anchor} placement={placement} onClose={close} label={track.title}>
+          <TrackMenuItems track={track} onClose={close} />
+        </Menu>
+      )}
+    </>
   );
 }

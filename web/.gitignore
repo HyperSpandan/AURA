@@ -7,3 +7,7 @@ dist/
 
 # Built extension zips (web/extension: pnpm package)
 app/public/downloads/
+
+# Tauri desktop build artifacts
+desktop/src-tauri/target/
+desktop/src-tauri/gen/

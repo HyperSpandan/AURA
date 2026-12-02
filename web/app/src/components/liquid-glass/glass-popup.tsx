@@ -142,8 +142,8 @@ function fitIn(g: { hx: number; hy: number; r: number }, ox: number, oy: number,
 
 const CSS = `
 [data-glass-popup]{isolation:isolate;overflow:visible!important;background:transparent}
-[data-glass-popup][data-glass-off]{background:rgb(255 255 255 / .86);border:1px solid rgb(0 0 0 / .1);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}
-:is(.dark,[data-theme=dark],[data-appearance=dark]) [data-glass-popup][data-glass-off]{background:rgb(23 23 23 / .86);border-color:rgb(255 255 255 / .14)}
+[data-glass-popup][data-glass-off]{background:rgb(255 255 255 / .82);border:1px solid rgb(0 0 0 / .1);-webkit-backdrop-filter:blur(22px) saturate(1.85);backdrop-filter:blur(22px) saturate(1.85)}
+:is(.dark,[data-theme=dark],[data-appearance=dark]) [data-glass-popup][data-glass-off]{background:rgb(24 24 27 / .80);border-color:rgb(255 255 255 / .14)}
 [data-glass-popup] :is([role=option],[role=menuitem],[data-glass-item]){transition:background-color .12s ease}
 [data-glass-popup]:not([data-glass-off]) :is([role=listbox],[role=menu],[data-glass-list]){opacity:var(--glass-out,0)}
 [data-glass-popup]:not([data-glass-off]) :is([role=option],[role=menuitem],[data-glass-item]){--glass-in:clamp(0,calc((var(--glass-items,0) - var(--glass-i,0) * var(--glass-gap)) / var(--glass-fade)),1);opacity:calc(var(--glass-base,1) * var(--glass-in));translate:0 calc((1 - var(--glass-in)) * 6px)}
@@ -1301,7 +1301,8 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
     const ctx = canvas?.getContext('2d')
     if (!canvas || !el || !ctx) return () => {}
     const e = getGlassEngine()
-    if (!e || !host) {
+    // Contextual menus use GPU-native backdrop-filter so opening never stalls on a document.body DOM snapshot.
+    if (!e || !host || el.getAttribute('role') === 'menu' || !!el.querySelector('[role="menu"]')) {
       el.dataset.glassOff = ''
       return () => {}
     }

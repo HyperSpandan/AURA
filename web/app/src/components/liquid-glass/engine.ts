@@ -15,6 +15,8 @@
 // COPY THIS FILE VERBATIM. Do not rewrite or "simplify" the shader: the look comes
 // from the exact constants below. MIT — https://github.com/bilalgursen/liquid-glass
 
+import { isTauriDesktop } from '@/extension/tauriBridge'
+
 export type Rgb = [number, number, number]
 export type Rgba = [number, number, number, number]
 
@@ -2219,23 +2221,25 @@ function createEngine(): GlassEngine | null {
     wake()
   }
 
-  window.addEventListener(
-    'pointermove',
-    (e) => {
-      if (e.pointerType !== 'mouse') return
-      pointer.x = e.clientX
-      pointer.y = e.clientY
-      pointer.active = true
+  if (!isTauriDesktop()) {
+    window.addEventListener(
+      'pointermove',
+      (e) => {
+        if (e.pointerType !== 'mouse') return
+        pointer.x = e.clientX
+        pointer.y = e.clientY
+        pointer.active = true
+        pointer.moved = true
+        wake()
+      },
+      { passive: true },
+    )
+    document.documentElement.addEventListener('pointerleave', () => {
+      pointer.active = false
       pointer.moved = true
       wake()
-    },
-    { passive: true },
-  )
-  document.documentElement.addEventListener('pointerleave', () => {
-    pointer.active = false
-    pointer.moved = true
-    wake()
-  })
+    })
+  }
   // Pull (PULL): a press holds the innermost glass under it that asks to be pulled, and it is
   // followed over the whole window until it lets go.
   window.addEventListener(
@@ -2509,9 +2513,7 @@ function createEngine(): GlassEngine | null {
 
 let engine: GlassEngine | null | undefined
 
-/** The shared engine (created on first use, client only). `null` = no WebGL2: use the CSS look. */
+/** Disabled in favor of 100% GPU-native CSS backdrop-filter + spring transforms (zero DOM snapshots or WebGL readbacks). */
 export function getGlassEngine(): GlassEngine | null {
-  if (typeof window === 'undefined') return null
-  if (engine === undefined) engine = createEngine()
-  return engine
+  return null
 }

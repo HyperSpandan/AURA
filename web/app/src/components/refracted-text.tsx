@@ -539,7 +539,7 @@ export function RefractedText({
       if (size === observedSize) return;
       observedSize = size;
       window.clearTimeout(resizeTimer);
-      resizeTimer = window.setTimeout(() => resize(), 120);
+      resizeTimer = window.setTimeout(() => resize(), 420);
     };
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onResize);
     if (observer) observer.observe(canvas);

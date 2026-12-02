@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { GlassButtonGroup, GlassButtonGroupItem, GlassButtonGroupSeparator } from '@/components/liquid-glass/glass-button-group';
 import { SearchField } from '@/components/music/SearchField';
+import { isTauriDesktop } from '@/extension/tauriBridge';
 
 export function DesktopTopBar() {
   const navigate = useNavigate();
@@ -31,10 +32,11 @@ export function DesktopTopBar() {
 
   return (
     <header
-      className={`fixed top-0 right-0 left-(--web-navigation-width) z-[calc(var(--z-web-chrome)-2)] flex h-16 items-center justify-between px-6 max-sm:hidden transition-[background-color,border-color,backdrop-filter,box-shadow,left] duration-200 ease-out ${
+      {...(isTauriDesktop() ? { 'data-tauri-drag-region': true } : {})}
+      className={`fixed top-0 right-0 left-(--web-navigation-width) z-[calc(var(--z-web-chrome)-2)] flex h-16 items-center justify-between px-6 max-sm:hidden backdrop-blur-xl transition-[background-color,border-color,left] duration-200 ease-out ${
         scrolled
-          ? 'bg-black/40 backdrop-blur-2xl border-b border-white/[0.08] shadow-[0_4px_24px_rgba(0,0,0,0.28)]'
-          : 'bg-black/15 backdrop-blur-xl border-b border-white/[0.06]'
+          ? 'bg-black/45 border-b border-white/[0.08]'
+          : 'bg-black/15 border-b border-white/[0.06]'
       }`}
     >
       {/* Left: History navigation buttons */}
@@ -59,7 +61,10 @@ export function DesktopTopBar() {
       </GlassButtonGroup>
 
       {/* Center: Search Field */}
-      <div className="flex-1 flex justify-center px-4 max-w-[560px]">
+      <div
+        {...(isTauriDesktop() ? { 'data-tauri-drag-region': true } : {})}
+        className="flex-1 flex justify-center px-4 max-w-[560px]"
+      >
         <SearchField
           initial={query}
           onSearch={handleSearch}
@@ -69,7 +74,11 @@ export function DesktopTopBar() {
       </div>
 
       {/* Right spacer to keep search centered */}
-      <div className="w-[72px]" aria-hidden="true" />
+      <div
+        {...(isTauriDesktop() ? { 'data-tauri-drag-region': true } : {})}
+        className="w-[72px] h-full"
+        aria-hidden="true"
+      />
     </header>
   );
 }

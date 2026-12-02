@@ -8,6 +8,7 @@ import shaka from 'shaka-player/dist/shaka-player.compiled';
 import { Constants, Utils, YT, type Innertube } from 'youtubei.js/web';
 import { timed, trackLog } from '../trackLog';
 import { botguard } from './botguard';
+import { isTauriDesktop } from '@/extension/tauriBridge';
 import { ytAuthSnapshot } from '@/extension/useYtAuth';
 import { getInnertube, getSignedInnertube } from './innertube';
 import {
@@ -243,6 +244,7 @@ export class YouTubeEngine {
           }
           await player.load(prewarmed.url, startSec, prewarmed.mime);
           this.checkCurrent(generation);
+          if (startSec === 0 && this.audio.currentTime > 0.5) this.audio.currentTime = 0;
           if (autoplay) {
             await this.audio.play().catch((error: unknown) => {
               if (error instanceof DOMException && error.name === 'NotAllowedError') {
@@ -301,7 +303,7 @@ export class YouTubeEngine {
         try {
           const track = await this.startStream(player, resolved, startSec, autoplay, generation);
           trackLog.i(
-            `playing via ${track.client}, ${track.format}, first audio after ${Math.round(performance.now() - started)}ms`,
+            `playing via ${track.client}, ${track.format}, first audio after ${Math.round(performance.now() - started)}ms (t=${this.audio.currentTime.toFixed(1)}s)`,
             videoId,
           );
           const addons = useAddons.getState();
@@ -352,9 +354,18 @@ export class YouTubeEngine {
     this.audio.crossOrigin = cors ? 'anonymous' : null;
     this.adapter?.dispose(); this.adapter = null; this.direct = null; this.current = null;
     for (const scheme of ['http', 'https']) shaka.net.NetworkingEngine.registerScheme(scheme, shaka.net.HttpFetchPlugin.parse, shaka.net.NetworkingEngine.PluginPriority.FALLBACK);
-    await player.load(url, at, mime); this.checkCurrent(generation);
-    if (playing) await this.audio.play();
+    await player.load(url, 0, mime); this.checkCurrent(generation);
     await this.firstAudio(generation); this.checkCurrent(generation);
+    // On Tauri WKWebView, seeking a freshly loaded stream to `at` before playback
+    // advances audio.currentTime to `at` (~10s) while decoding starts at 0:00, desyncing lyrics.
+    const shouldSeek = !isTauriDesktop();
+    if (shouldSeek && at > 0.5 && this.audio.seekable.length > 0 && this.audio.seekable.end(this.audio.seekable.length - 1) >= at) {
+      this.audio.currentTime = at;
+    } else if (!shouldSeek && this.audio.currentTime > 0.5) {
+      this.audio.currentTime = 0;
+    }
+    if (playing) await this.audio.play();
+    this.checkCurrent(generation);
     this.addonTrack = { ...track, client, format, loudnessDb: null };
     this.onRecovered(this.addonTrack);
     return true;
@@ -409,7 +420,8 @@ export class YouTubeEngine {
     try {
       for (const source of candidates) {
         try {
-          await this.switchTo(track, generation, source.url, 'audio/flac', 'ADDON', `${source.provider} · FLAC ${source.bits}-bit ${(source.rate / 1000).toFixed(1)} kHz`, source.cors);
+          const mime = source.manifest === 'hls' ? 'application/x-mpegURL' : source.manifest === 'dash' ? 'application/dash+xml' : 'audio/flac';
+          await this.switchTo(track, generation, source.url, mime, 'ADDON', `${source.provider} · FLAC ${source.bits}-bit ${(source.rate / 1000).toFixed(1)} kHz`, source.cors);
           return;
         } catch (error) {
           if (generation !== this.generation) return;
@@ -460,6 +472,7 @@ export class YouTubeEngine {
       player.load(`data:application/dash+xml;base64,${btoa(manifest)}`, startSec, 'application/dash+xml'),
     );
     this.checkCurrent(generation);
+    if (startSec === 0 && this.audio.currentTime > 0.5) this.audio.currentTime = 0;
     const format = `${this.selectAudio(player)} ${mode}`;
     if (direct) this.direct = resolved;
 
@@ -473,6 +486,11 @@ export class YouTubeEngine {
       });
     }
     await this.firstAudio(generation);
+    this.checkCurrent(generation);
+    if (startSec === 0 && this.audio.currentTime > 0.5) {
+      trackLog.w(`startStream landed at ${this.audio.currentTime.toFixed(2)}s; resetting to 0s`, videoId);
+      this.audio.currentTime = 0;
+    }
 
     const basic = info.basic_info;
     return {

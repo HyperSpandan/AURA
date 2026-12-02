@@ -1,21 +1,22 @@
-import { ArrowUpRight, AudioLines, ChevronRight, Heart, Info, Keyboard, Mic2, MonitorSmartphone, Palette, Play, Plug, Smartphone, Tv, Users, Wrench, type LucideIcon } from 'lucide-react';
+import { ArrowUpRight, AudioLines, Bug, ChevronRight, Heart, Info, Keyboard, Mic2, MonitorSmartphone, Palette, Play, Plug, RefreshCw, Smartphone, Star, Tv, Users, Wrench, type LucideIcon } from 'lucide-react';
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { MdOutlineExtension } from 'react-icons/md';
 import { SiApplemusic, SiDiscord, SiGithub, SiSpotify, SiYoutubemusic } from 'react-icons/si';
 import { PageHeader } from '@/components/PageHeader';
 import { PrefetchLink } from '@/components/PrefetchLink';
-import { GlassSelect } from '@/components/liquid-glass/glass-select';
 import { LogoMark } from '@/components/icons/LogoMark';
 import { config } from '@/config';
 import { useRemoteConfig } from '@/config/remote';
 import { useAddons } from '@/addons/client';
 import { useDiscord } from '@/extension/useDiscord';
 import { useExtension } from '@/extension/useExtension';
+import { isTauriDesktop } from '@/extension/tauriBridge';
 import { useYtAuth } from '@/extension/useYtAuth';
 import { useRoom } from '@/together/room';
 import { useConnect } from '@/connect/connect';
 import { useHistorySettings } from '@/playback/historyReporting';
 import { CROSSFADE_CHOICES, usePlayer } from '@/state/player';
+import { useDownloads } from '@/data/download/useDownloads';
 import { useUi } from '@/state/ui';
 import { AppleMusicIntegration, AppleMusicToggles, CanvasToggle, LyricSourcesAccess, SpotifyIntegration, Toggle } from './IntegrationSettings';
 import { AppearanceSettings } from './AppearanceSettings';
@@ -29,6 +30,83 @@ function Glyph({ Icon, color, ink }: { Icon: ComponentType<{ size?: number }>; c
     <span className={settingsUi.integrationIcon} style={{ backgroundColor: color, ...(ink && { color: ink }) }}>
       <Icon size={15} />
     </span>
+  );
+}
+
+type UpdateCheckResult = {
+  status: 'up_to_date' | 'available' | 'no_releases';
+  currentVersion: string;
+  latestVersion: string | null;
+  canAutoInstall: boolean;
+  releaseUrl: string;
+};
+
+function DesktopUpdateRows() {
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState<UpdateCheckResult | null>(null);
+  const [autoCheck, setAutoCheck] = useState(() => {
+    try { return localStorage.getItem('aura:auto-check-updates') !== 'false'; } catch { return true; }
+  });
+
+  const invokeDesktop = async (install = false) => {
+    const w = window as unknown as { __TAURI_INTERNALS__?: { invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T> } };
+    if (!w.__TAURI_INTERNALS__) return;
+    setChecking(true);
+    try {
+      const res = await w.__TAURI_INTERNALS__.invoke<UpdateCheckResult>('desktop_check_updates', { install });
+      setResult(res);
+      if (res.status === 'available' && !res.canAutoInstall) {
+        window.open(res.releaseUrl, '_blank', 'noopener,noreferrer');
+      } else if (res.status === 'up_to_date') {
+        useDownloads.setState({ notice: { text: `You have the latest version (${res.currentVersion}).`, at: Date.now() } });
+      } else if (res.status === 'no_releases') {
+        useDownloads.setState({ notice: { text: 'No desktop releases are published yet.', at: Date.now() } });
+      }
+    } catch (e) {
+      useDownloads.setState({ notice: { text: `Update check failed: ${e instanceof Error ? e.message : String(e)}`, at: Date.now() } });
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const toggleAuto = (on: boolean) => {
+    setAutoCheck(on);
+    try { localStorage.setItem('aura:auto-check-updates', String(on)); } catch { /* ignore */ }
+  };
+
+  const subtitle = checking
+    ? 'Checking for updates…'
+    : result?.status === 'available'
+      ? `AURA ${result.latestVersion} is available — click to ${result.canAutoInstall ? 'install' : 'download'}`
+      : result?.status === 'up_to_date'
+        ? `Up to date (${result.currentVersion})`
+        : 'Current version: 2.0.0';
+
+  return (
+    <section className={settingsUi.group}>
+      <button
+        type="button"
+        disabled={checking}
+        className={`${settingsUi.integration} w-full text-left cursor-pointer transition-colors hover:bg-white/[0.04] disabled:opacity-60`}
+        onClick={() => void invokeDesktop(result?.status === 'available' && result.canAutoInstall)}
+      >
+        <Glyph Icon={RefreshCw} color="#0a84ff" />
+        <span className={settingsUi.rowText}>
+          <span>Check for updates</span>
+          <span className={settingsUi.rowDetail}>{subtitle}</span>
+        </span>
+        <span className={settingsUi.value}>
+          {result?.status === 'available' && <span className="h-2 w-2 rounded-full bg-[#0a84ff]" />}
+          <ChevronRight size={16} className="flex-none text-tertiary" />
+        </span>
+      </button>
+      <Toggle
+        label="Check for updates automatically"
+        detail="Checks GitHub Releases for a newer version of AURA Desktop."
+        checked={autoCheck}
+        onChange={toggleAuto}
+      />
+    </section>
   );
 }
 
@@ -154,7 +232,7 @@ function SectionNav({ current }: { current: string }) {
 
 function youtubeText(auth: ReturnType<typeof useYtAuth>): string {
   if (auth.state === 'checking') return 'Checking…';
-  if (auth.state === 'unavailable') return 'Needs the extension';
+  if (auth.state === 'unavailable') return isTauriDesktop() ? 'Unavailable' : 'Needs the extension';
   const { browserSignedIn, connected, active } = auth.auth;
   if (!browserSignedIn) return 'Not signed in';
   if (!connected) return 'Disconnected';
@@ -165,6 +243,7 @@ function youtubeText(auth: ReturnType<typeof useYtAuth>): string {
 function ExtensionCard() {
   const extension = useExtension();
   const yt = useYtAuth();
+  if (isTauriDesktop()) return null;
   const present = extension.state === 'present';
   return (
     <section className="ot-set-hero" aria-label="AURA Extension">
@@ -211,14 +290,14 @@ export default function SettingsPage() {
   const present = extension.state === 'present';
   const current = useCurrentSection();
   const discordText = !present
-    ? 'Needs the extension'
+    ? (isTauriDesktop() ? 'Unavailable' : 'Needs the extension')
     : discord.state === 'ready' && discord.discord.connected
       ? discord.discord.enabled
         ? 'On'
         : 'Off'
       : discord.state === 'ready' && discord.discord.available
         ? 'Not connected'
-        : 'Update the extension';
+        : (isTauriDesktop() ? 'Unavailable' : 'Update the extension');
 
   return (
     <div className="ot-settings">
@@ -245,22 +324,19 @@ export default function SettingsPage() {
           <Section id="playback" title="Playback">
             <section className={settingsUi.group}>
               <Toggle label="AutoPlay" detail="When the queue ends, keep playing similar music." checked={autoplay} onChange={setAutoplay} />
-              <div className={settingsUi.controlRow}>
+              <label className={settingsUi.controlRow}>
                 <span className={settingsUi.rowText}>
                   <span>Crossfade</span>
                   <span className={settingsUi.rowDetail}>Blend the end of one song into the next.</span>
                 </span>
-                <GlassSelect
-                  label=""
-                  className="w-36 shrink-0 [&>label]:hidden [&_button]:!h-9 [&_button]:!px-3.5 [&_button]:!text-[13px]"
-                  value={String(crossfadeSec)}
-                  onValueChange={(v) => v !== null && setCrossfade(Number(v))}
-                  options={CROSSFADE_CHOICES.map((seconds) => ({
-                    value: String(seconds),
-                    label: seconds === 0 ? 'Off' : `${seconds} seconds`,
-                  }))}
-                />
-              </div>
+                <select className={settingsUi.select} value={crossfadeSec} onChange={(e) => setCrossfade(Number(e.currentTarget.value))}>
+                  {CROSSFADE_CHOICES.map((seconds) => (
+                    <option key={seconds} value={seconds}>
+                      {seconds === 0 ? 'Off' : `${seconds} seconds`}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <LinkRow
                 to="/settings/shortcuts"
                 icon={<Glyph Icon={Keyboard} color="#30b0c7" />}
@@ -279,13 +355,15 @@ export default function SettingsPage() {
                 </span>
                 <ChevronRight size={16} className="text-tertiary" />
               </button>
-              <div className={settingsUi.integrationPlain}>
-                <span className={settingsUi.rowText}>
-                  <span>Access to lyric sites</span>
-                  <span className={settingsUi.rowDetail}>KuGou, Musixmatch, Genius and others answer only the extension.</span>
-                </span>
-                {present ? <LyricSourcesAccess /> : <span className={settingsUi.value}>Needs the extension</span>}
-              </div>
+              {!isTauriDesktop() && (
+                <div className={settingsUi.integrationPlain}>
+                  <span className={settingsUi.rowText}>
+                    <span>Access to lyric sites</span>
+                    <span className={settingsUi.rowDetail}>KuGou, Musixmatch, Genius and others answer only the extension.</span>
+                  </span>
+                  {present ? <LyricSourcesAccess /> : <span className={settingsUi.value}>Needs the extension</span>}
+                </div>
+              )}
             </section>
           </Section>
 
@@ -303,21 +381,23 @@ export default function SettingsPage() {
               <div className={settingsUi.integration}>
                 <Glyph Icon={SiSpotify} color="#1ed760" ink="#000000" />
                 <span className={settingsUi.integrationName}>Spotify</span>
-                {present ? <SpotifyIntegration /> : <span className={settingsUi.value}>Needs the extension</span>}
+                {present ? <SpotifyIntegration /> : <span className={settingsUi.value}>{isTauriDesktop() ? 'Unavailable' : 'Needs the extension'}</span>}
               </div>
               <LinkRow to="/settings/discord" icon={<Glyph Icon={SiDiscord} color="#5865f2" />} title="Discord" value={discordText} />
-              <LinkRow
-                to="/extension"
-                icon={<Glyph Icon={MdOutlineExtension} color="#636366" />}
-                title="AURA Extension"
-                value={present ? `v${extension.extension.info.version}` : 'Not installed'}
-              />
+              {!isTauriDesktop() && (
+                <LinkRow
+                  to="/extension"
+                  icon={<Glyph Icon={MdOutlineExtension} color="#636366" />}
+                  title="AURA Extension"
+                  value={present ? `v${extension.extension.info.version}` : 'Not installed'}
+                />
+              )}
             </section>
             <section className={`${settingsUi.group} mt-3 empty:hidden`}>
               <Toggle
                 label="Share listening activity to YouTube"
                 detail={
-                  present && !extension.extension.info.capabilities.includes('yt.stats')
+                  !isTauriDesktop() && present && !extension.extension.info.capabilities.includes('yt.stats')
                     ? 'Update the AURA extension to share: this version can’t send plays to YouTube.'
                     : 'Songs you play here go to your YouTube Music history and shape its recommendations.'
                 }
@@ -328,11 +408,13 @@ export default function SettingsPage() {
             </section>
             <h3 className={settingsUi.sectionHeader}>Apple Music</h3>
             <section className={settingsUi.group}>
-              <div className={settingsUi.integration}>
-                <Glyph Icon={SiApplemusic} color="#fa2d48" />
-                <span className={settingsUi.integrationName}>Access to Apple Music</span>
-                {present ? <AppleMusicIntegration /> : <span className={settingsUi.value}>Needs the extension</span>}
-              </div>
+              {!isTauriDesktop() && (
+                <div className={settingsUi.integration}>
+                  <Glyph Icon={SiApplemusic} color="#fa2d48" />
+                  <span className={settingsUi.integrationName}>Access to Apple Music</span>
+                  {present ? <AppleMusicIntegration /> : <span className={settingsUi.value}>Needs the extension</span>}
+                </div>
+              )}
               <AppleMusicToggles />
             </section>
             <p className={settingsUi.footer}>Animated covers and artist art from Apple Music’s public pages. No Apple Music account needed.</p>
@@ -355,7 +437,7 @@ export default function SettingsPage() {
                 to="/settings/listen-together"
                 icon={<Glyph Icon={Users} color="#f08a24" />}
                 title="Rooms"
-                value={room && room.phase !== 'ended' ? (room.hosting ? 'Hosting a room' : `In ${room.hostName ?? 'a'}’s room`) : 'With the web player and the Android app'}
+                value={room && room.phase !== 'ended' ? (room.hosting ? 'Hosting a room' : `In ${room.hostName ?? 'a'}’s room`) : (isTauriDesktop() ? 'With AURA Desktop, the web player, and the Android app' : 'With the web player and the Android app')}
               />
             </section>
           </Section>
@@ -387,13 +469,16 @@ export default function SettingsPage() {
           </Section>
 
           <Section id="about" title="About">
-            <section className={settingsUi.group}>
+            {isTauriDesktop() && <DesktopUpdateRows />}
+            <section className={`${settingsUi.group} ${isTauriDesktop() ? 'mt-3' : ''}`}>
+              <ExternalRow href={links.github} icon={<Glyph Icon={Star} color="#eab308" />} title="Star on GitHub" value="Helps others find AURA" />
+              <LinkRow to="/debug" icon={<Glyph Icon={Bug} color="#636366" />} title="Diagnostics" value="Logs & playback state" />
               <ExternalRow href={config.androidAppUrl} icon={<Glyph Icon={Smartphone} color="#2fa84f" />} title="AURA for Android" value="Download" />
               <ExternalRow href={links.tv} icon={<Glyph Icon={Tv} color="#3478f6" />} title="AURA on TV" />
               <ExternalRow href="https://hyperspandan.github.io/AURA/addons/" icon={<Glyph Icon={Wrench} color="#e5483a" />} title="Build an add-on" />
-              <ExternalRow href={links.github} icon={<Glyph Icon={SiGithub} color="#24292f" />} title="Source code" value="GitHub" />
+              <ExternalRow href={links.github} icon={<Glyph Icon={SiGithub} color="#24292f" />} title="Source code" value="GitHub · GPL v3" />
             </section>
-            <p className={settingsUi.footer}>AURA is free and open source. Report bugs, suggest features and share the add-ons you build.</p>
+            <p className={settingsUi.footer}>AURA is free, open source, and hosts no media. Third-party audio sources are user-supplied. Not affiliated with Google, YouTube, Spotify, Apple, or Discord.</p>
           </Section>
         </div>
       </div>

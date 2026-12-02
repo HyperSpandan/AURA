@@ -1,5 +1,6 @@
 import type { Innertube, Types } from 'youtubei.js/web';
 import { getBridge } from '@/extension/bridge';
+import { isTauriDesktop } from '@/extension/tauriBridge';
 import { ensureYtAuth, identityOf, noteMusicIdentity } from '@/extension/useYtAuth';
 import { trackLog } from '../trackLog';
 
@@ -66,11 +67,54 @@ const SAFELISTED = new Set(['accept', 'accept-language', 'content-language']);
  * visitor data) is also in the body's `context.client`. Origin, Referer and
  * X-Origin are added by the extension's rule.
  */
+export async function bridgeYtFetch(
+  url: URL,
+  method: string,
+  headers: Record<string, string>,
+  body: BodyInit | null | undefined,
+  signal: AbortSignal | null | undefined,
+  auth: boolean,
+): Promise<Response> {
+  const bridge = getBridge();
+  if (!bridge) throw new Error('YouTube requests need the AURA extension or desktop bridge');
+  let bodyText: string | undefined;
+  let bodyEncoding: 'text' | 'base64' | undefined;
+  if (body != null) {
+    if (typeof body === 'string') {
+      bodyText = body;
+      bodyEncoding = 'text';
+    } else {
+      const buf = new Uint8Array(await new Response(body).arrayBuffer());
+      let binary = '';
+      for (let i = 0; i < buf.length; i++) binary += String.fromCharCode(buf[i]!);
+      bodyText = btoa(binary);
+      bodyEncoding = 'base64';
+    }
+  }
+  const response = await bridge.call(
+    'yt.fetch',
+    {
+      url: url.toString(),
+      method: method.toUpperCase() as 'GET' | 'POST' | 'HEAD',
+      headers,
+      ...(bodyText !== undefined && { body: bodyText, bodyEncoding }),
+      auth,
+    },
+    { ...(signal && { signal }) },
+  );
+  const payload = response.bodyEncoding === 'base64' ? decodeBase64(response.body) : response.body;
+  return new Response(response.status === 204 || response.status === 304 ? null : payload, {
+    status: response.status,
+    headers: response.headers,
+  });
+}
+
 async function simpleRequestFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const request = input instanceof Request ? input : null;
   const url = new URL(request ? request.url : input.toString());
 
-  if (!YOUTUBE_HOSTS.has(url.hostname) || url.pathname.startsWith('/api/jnn/')) {
+  const isYtOrMedia = YOUTUBE_HOSTS.has(url.hostname) || (isTauriDesktop() && url.hostname.endsWith('.googlevideo.com'));
+  if (!isYtOrMedia || url.pathname.startsWith('/api/jnn/')) {
     return fetch(input, init);
   }
 
@@ -86,6 +130,12 @@ async function simpleRequestFetch(input: RequestInfo | URL, init?: RequestInit):
     body = await request.text();
   }
   if (body != null) headers.set('Content-Type', 'text/plain;charset=UTF-8');
+
+  if (isTauriDesktop()) {
+    const headerRecord: Record<string, string> = {};
+    headers.forEach((value, key) => (headerRecord[key] = value));
+    return bridgeYtFetch(url, method, headerRecord, body, init?.signal ?? request?.signal, false);
+  }
 
   return fetch(url, {
     method,

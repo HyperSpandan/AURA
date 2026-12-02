@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { renderSVG } from 'uqr';
 import { PageHeader } from '@/components/PageHeader';
+import { isTauriDesktop } from '@/extension/tauriBridge';
 import { disconnectAll, ensureGroup, joinGroup, setAccountSync, setDeviceName, setEnabled, transferTo, useConnect } from '@/connect/connect';
 import { WEB_PLAYER, getWebPlayerBaseUrl } from '@/connect/group';
 import { DeviceIcon, doing } from '@/connect/parts';
@@ -121,7 +122,7 @@ export default function ConnectSettingsPage() {
         <h3 className={settingsUi.sectionHeader}>Here now</h3>
         {view ? (
           <section className={settingsUi.group}>
-            {[{ id: view.myId, name: `${saved.name || 'This browser'} (this browser)`, form: 'web' as const, line: null }, ...view.devices.map((d) => ({ id: d.id, name: d.name || 'Another device', form: d.form, line: doing(d) }))].map((d) => {
+            {[{ id: view.myId, name: `${saved.name || (isTauriDesktop() ? 'AURA Desktop' : 'This browser')} (${isTauriDesktop() ? 'this app' : 'this browser'})`, form: 'web' as const, line: null }, ...view.devices.map((d) => ({ id: d.id, name: d.name || 'Another device', form: d.form, line: doing(d) }))].map((d) => {
               const active = view.activeId === d.id;
               return (
                 <button key={d.id} className={deviceRow} onClick={() => transferTo(d.id)} title={active ? 'Playing here' : 'Play here'}>

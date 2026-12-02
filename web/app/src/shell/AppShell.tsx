@@ -2,9 +2,10 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 're
 import '@/together/room';
 import { useDiscordPresence } from '@/playback/discordPresence';
 import { startHistoryReporting } from '@/playback/historyReporting';
-import { Outlet, useLocation, useNavigationType } from 'react-router';
+import { Outlet, useLocation, useNavigate, useNavigationType } from 'react-router';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { config } from '@/config';
+import { isTauriDesktop } from '@/extension/tauriBridge';
 import { useExtension } from '@/extension/useExtension';
 import { useRemoteConfig } from '@/config/remote';
 import { syncPublished } from '@/addons/client';
@@ -26,6 +27,8 @@ import { initConnect } from '@/connect/connect';
 import { OfflinePage } from '@/components/music/OfflinePage';
 import { OpeningIntro } from '@/components/OpeningIntro';
 import { useIsOnline } from '@/lib/useIsOnline';
+import { usePlayer } from '@/state/player';
+import { useDownloads } from '@/data/download/useDownloads';
 
 const FullScreenPlayer = lazy(() => import('./FullScreenPlayer').then((m) => ({ default: m.FullScreenPlayer })));
 const SupportModal = lazy(() => import('@/components/SupportModal').then((m) => ({ default: m.SupportModal })));
@@ -97,6 +100,7 @@ function usePageScroll() {
 function useScrollEdge() {
   const edge = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    if (isTauriDesktop()) return;
     const page = document.getElementById('scrollable-page');
     if (!page) return;
     let frame = 0;
@@ -123,6 +127,24 @@ export function AppShell() {
   useKeyboardShortcuts();
   useDiscordPresence();
   usePageScroll();
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    const onDesktopEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ event?: string; data?: { action?: string; message?: string } }>).detail;
+      if (detail?.event !== 'desktop.action') return;
+      const action = detail.data?.action;
+      if (action === 'player.toggle') void usePlayer.getState().togglePlay();
+      else if (action === 'player.next') void usePlayer.getState().next();
+      else if (action === 'player.prev') void usePlayer.getState().previous();
+      else if (action === 'nav.settings') navigate('/settings');
+      else if (action === 'notice' && detail.data?.message) {
+        useDownloads.setState({ notice: { text: detail.data.message, at: Date.now() } });
+      }
+    };
+    window.addEventListener('aura-desktop-event', onDesktopEvent);
+    return () => window.removeEventListener('aura-desktop-event', onDesktopEvent);
+  }, [navigate]);
   const edge = useScrollEdge();
   // Plays into the account's YouTube Music history (Settings › Share Listening Activity).
   useEffect(() => startHistoryReporting(), []);
@@ -224,7 +246,7 @@ export function AppShell() {
         {/* The page scrolls under the fixed sidebar and the floating player. */}
         <main
           id="scrollable-page"
-          className="absolute inset-0 overflow-x-hidden overflow-y-auto pl-(--web-navigation-width) pt-16 [scrollbar-gutter:stable] data-tint:bg-(--page-tint) data-tint:transition-[background-color] data-tint:duration-300 data-tint:ease-in max-sm:pt-(--mobile-top-bar-height) max-sm:pl-0"
+          className="absolute inset-0 overflow-x-hidden overflow-y-auto pl-(--web-navigation-width) pt-16 [scrollbar-gutter:stable] [transform:translateZ(0)] data-tint:bg-(--page-tint) data-tint:transition-[background-color] data-tint:duration-300 data-tint:ease-in max-sm:pt-(--mobile-top-bar-height) max-sm:pl-0"
         >
           {/* Clears the floating pill: its height, its offset, and some air. */}
           <div className="min-h-full pb-[calc(var(--player-pill-height)+var(--player-bottom-offset)+40px)]">
@@ -238,8 +260,8 @@ export function AppShell() {
             </div>
           </div>
         </main>
-        {/* Frosted glass that gathers along the page's top edge once it scrolls under it. */}
-        <div ref={edge} className="ot-scroll-edge" aria-hidden="true" />
+        {/* Frosted glass that gathers along the page's top edge once it scrolls under it (DesktopTopBar handles blur in Tauri). */}
+        {!isTauriDesktop() && <div ref={edge} className="ot-scroll-edge" aria-hidden="true" />}
         <PlayerBar />
         <MobileDock />
         <SidePanel />

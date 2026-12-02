@@ -23,7 +23,8 @@ export function QualityLabel() {
     : quality.lossless;
   return <>
     <button className="ot-quality" data-lossless={lossless} onClick={() => setDetails(true)} aria-label={`Audio details: ${text}`}>
-      {lossless ? <AudioLines size={17} /> : <span className="ot-hq" aria-hidden="true">HQ</span>}<span>{text}</span>
+      {lossless ? <AudioLines size={15} /> : <span className="ot-hq" aria-hidden="true">HQ</span>}
+      <span>{text}</span>
     </button>
     {/* In the body, not inside the player: the player's idle fade and drag handling would reach it there. */}
     {details && createPortal(<dialog

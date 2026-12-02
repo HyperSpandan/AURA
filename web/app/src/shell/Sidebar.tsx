@@ -18,6 +18,7 @@ import { LIBRARY_SECTIONS } from '@/data/music/library';
 import { useLibraryPlaylists, useSignedIn } from '@/data/music/queries';
 import { useSpotifyPlaylists } from '@/data/spotify/queries';
 import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
+import { isMacDesktop, isTauriDesktop } from '@/extension/tauriBridge';
 import { useUi } from '@/state/ui';
 import { AccountButton } from './AccountButton';
 
@@ -143,18 +144,22 @@ export function Sidebar() {
 
   return (
     <>
+      {isMacDesktop() && <div className="fixed top-0 left-0 w-(--web-navigation-width) z-(--z-web-chrome) h-9" data-tauri-drag-region />}
       {/* Below 484px the sidebar is a drawer opened from the top bar's menu button. */}
       <GlassCard
         role="navigation"
         aria-label="Main"
-        live
-        blur={8}
+        native
+        blur={28}
         tint={0.36}
-        className="ot-side absolute top-2.5 bottom-2.5 left-2.5 z-(--z-web-chrome) flex w-[calc(var(--web-navigation-width)-14px)] flex-col rounded-[24px] before:pointer-events-none before:absolute before:inset-0 before:rounded-[inherit] before:bg-white/45 before:ring-1 before:ring-inset before:ring-black/[0.06] dark:before:bg-white/[0.06] dark:before:ring-white/[0.11] max-sm:inset-y-0 max-sm:left-0 max-sm:w-[min(300px,82vw)] max-sm:rounded-none max-sm:-translate-x-full max-sm:transition-transform max-sm:duration-(--duration-panel) max-sm:ease-panel max-sm:data-[open=true]:translate-none"
+        className={`ot-side absolute ${isMacDesktop() ? 'top-9' : 'top-2.5'} bottom-2.5 left-2.5 z-(--z-web-chrome) flex w-[calc(var(--web-navigation-width)-14px)] flex-col rounded-[24px] before:pointer-events-none before:absolute before:inset-0 before:rounded-[inherit] before:bg-white/45 before:ring-1 before:ring-inset before:ring-black/[0.06] dark:before:bg-white/[0.06] dark:before:ring-white/[0.11] max-sm:inset-y-0 max-sm:left-0 max-sm:w-[min(300px,82vw)] max-sm:rounded-none max-sm:-translate-x-full max-sm:transition-transform max-sm:duration-(--duration-panel) max-sm:ease-panel max-sm:data-[open=true]:translate-none`}
         data-open={drawerOpen}
         data-folded={folded}
       >
-        <div className="ot-side-top flex h-14 items-center justify-between pr-3 pl-5">
+        <div
+          className="ot-side-top flex h-14 items-center justify-between pr-3 pl-5"
+          {...(isTauriDesktop() ? { 'data-tauri-drag-region': true } : {})}
+        >
           <PrefetchLink to="/home" className="ot-side-wordmark inline-flex items-center gap-2 rounded-[6px]" aria-label="AURA, Home" onClick={close}>
             {/* White on dark, as Apple's own wordmark; it follows the label colour so it stays visible in light. */}
             <LogoMark size={22} className="text-primary" />

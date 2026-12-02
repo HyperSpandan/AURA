@@ -1,8 +1,8 @@
 import { ArrowDown, ArrowUp, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Checkbox } from '@/components/liquid-glass/controls/Checkbox';
 import { getBridge } from '@/extension/bridge';
+import { isTauriDesktop } from '@/extension/tauriBridge';
 import { LYRIC_EXTENSION_ORIGINS as EXTENSION_ORIGINS } from '@/lyrics/http';
 import { useLyricsSettings } from '@/lyrics/settings';
 import { sourceById } from '@/lyrics/sources';
@@ -70,13 +70,13 @@ export function LyricsSettings({ onClose }: { onClose: () => void }) {
               const on = !disabled.includes(id);
               return (
                 <li key={id} className={`${row} [&+&]:border-t-[0.5px] [&+&]:border-t-divider`}>
-                  <div className={toggle}>
-                    <Checkbox size="sm" checked={on} onChange={(checked) => setEnabled(id, checked)} label="" />
+                  <label className={toggle}>
+                    <input type="checkbox" className={checkbox} checked={on} onChange={(e) => setEnabled(id, e.currentTarget.checked)} />
                     <span className="flex min-w-0 flex-col">
                       <span className="type-body-emphasized">{source.label}</span>
                       <span className="truncate type-callout text-secondary">{source.detail}</span>
                     </span>
-                  </div>
+                  </label>
                   <span className="flex gap-0.5">
                     <button className={moveButton} aria-label={`Move ${source.label} up`} disabled={index === 0} onClick={() => move(id, -1)}>
                       <ArrowUp size={14} />
@@ -90,29 +90,33 @@ export function LyricsSettings({ onClose }: { onClose: () => void }) {
             })}
           </ol>
 
-          <div className={`${group} ${toggle} py-2 pr-2.5 pl-3`}>
-            <Checkbox size="sm" checked={preferSyllables} onChange={(checked) => setPreferSyllables(checked)} label="" />
+          <label className={`${group} ${toggle} py-2 pr-2.5 pl-3`}>
+            <input type="checkbox" className={checkbox} checked={preferSyllables} onChange={(e) => setPreferSyllables(e.currentTarget.checked)} />
             <span className="flex min-w-0 flex-col">
               <span className="type-body-emphasized">Prefer syllable timing</span>
               <span className="truncate type-callout text-secondary">Keep looking past a line-timed answer for a word-timed one.</span>
             </span>
-          </div>
+          </label>
 
-          <h3 className={section}>Extension access</h3>
-          {granted === null ? (
-            <p className={note}>KuGou, Musixmatch, Genius and PaxSenix need the AURA extension.</p>
-          ) : missing.length ? (
-            <div className="flex items-center gap-3">
-              <p className={note}>
-                KuGou, Musixmatch, Genius and PaxSenix don’t let web pages ask them directly. Allow the extension to,
-                once.
-              </p>
-              <button className="flex-none rounded-[14px] bg-key-bg px-3.5 py-1.5 type-callout-emphasized text-white" onClick={() => void getBridge()?.call('lyrics.requestPermissions', { origins: missing })}>
-                Allow
-              </button>
-            </div>
-          ) : (
-            <p className={note}>All providers are reachable.</p>
+          {!isTauriDesktop() && (
+            <>
+              <h3 className={section}>Extension access</h3>
+              {granted === null ? (
+                <p className={note}>KuGou, Musixmatch, Genius and PaxSenix need the AURA extension.</p>
+              ) : missing.length ? (
+                <div className="flex items-center gap-3">
+                  <p className={note}>
+                    KuGou, Musixmatch, Genius and PaxSenix don’t let web pages ask them directly. Allow the extension to,
+                    once.
+                  </p>
+                  <button className="flex-none rounded-[14px] bg-key-bg px-3.5 py-1.5 type-callout-emphasized text-white" onClick={() => void getBridge()?.call('lyrics.requestPermissions', { origins: missing })}>
+                    Allow
+                  </button>
+                </div>
+              ) : (
+                <p className={note}>All providers are reachable.</p>
+              )}
+            </>
           )}
 
           <h3 className={section}>PaxSenix key</h3>

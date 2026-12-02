@@ -51,7 +51,7 @@ function StartOrJoin({ invite }: { invite: string | null }) {
   return (
     <>
       <p className="mx-4 mb-5 type-body-tall text-secondary">
-        Play the same music as your friends, in step, wherever they are. Rooms work across the web player and the Android app. Everyone plays the music from their own device; only what’s playing and where travels, encrypted with the room’s code.
+        Play the same music as your friends, in step, wherever they are. Rooms work across AURA Desktop, the web player, and the Android app. Everyone plays the music from their own device; only what’s playing and where travels, encrypted with the room’s code.
       </p>
       <section className={`${settingsUi.group} p-4`}>
         <label className="mb-1.5 block type-callout-emphasized text-secondary" htmlFor="together-name">Your name</label>

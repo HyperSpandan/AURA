@@ -1,4 +1,5 @@
 import { RefractedText } from '@/components/refracted-text';
+import { isTauriDesktop } from '@/extension/tauriBridge';
 import { useRemoteConfig } from '@/config/remote';
 import { syncPublished } from '@/addons/client';
 import { Clock, RefreshCw, Settings, Sparkles, ListMusic } from 'lucide-react';
@@ -80,7 +81,7 @@ export default function HomePage() {
             colorIntensity={1}
             beamPosition={0.5}
             fixedBeam={false}
-            paused={false}
+            paused={isTauriDesktop()}
             cursorMovesBeam={false}
             fontSize={"400px"}
             fontFamily={"'ReactDrops Square Display', 'Arial Black', sans-serif"}

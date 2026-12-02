@@ -11,6 +11,8 @@
 import shaka from 'shaka-player/dist/shaka-player.compiled';
 
 import { FormatKeyUtils, type CacheManager, type RequestMetadataManager, isGoogleVideoURL } from 'googlevideo/utils';
+import { isTauriDesktop } from '@/extension/tauriBridge';
+import { bridgeYtFetch } from './innertube';
 
 import type { SabrFormat } from 'googlevideo/shared-types';
 
@@ -309,7 +311,16 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
       }
 
 
-      const response = await fetch(uri, init);
+      let response: Response;
+      if (isTauriDesktop()) {
+        const hdrs: Record<string, string> = {};
+        if (init.headers) {
+          new Headers(init.headers).forEach((v, k) => (hdrs[k] = v));
+        }
+        response = await bridgeYtFetch(new URL(uri), init.method ?? 'GET', hdrs, init.body, init.signal, false);
+      } else {
+        response = await fetch(uri, init);
+      }
       headersReceived(headersToGenericObject(response.headers));
 
       if (requestMetadata && init.method !== 'HEAD' && response.headers.get('content-type') === 'application/vnd.yt-ump') {

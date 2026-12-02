@@ -87,23 +87,30 @@ export function useScrubber() {
       const audio = getAudio();
       if (!audio) return;
       const draw = () => {
-        const duration = audio.duration;
-        const time = dragging !== null && Number.isFinite(duration) ? dragging * duration : audio.currentTime;
+        const rawDur = audio.duration;
+        const duration = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : localDuration;
+        const time = dragging !== null && duration > 0 ? dragging * duration : audio.currentTime;
         const fraction = duration > 0 ? time / duration : 0;
         element.style.setProperty('--progress', String(Math.min(1, Math.max(0, fraction))));
         if (elapsed.current) elapsed.current.textContent = clock(time);
-        if (remaining.current) remaining.current.textContent = `-${clock((duration || 0) - time)}`;
+        if (remaining.current) {
+          remaining.current.textContent = duration > 0 ? `-${clock(Math.max(0, duration - time))}` : '-0:00';
+        }
         if (!audio.paused || dragging !== null) frame = requestAnimationFrame(draw);
       };
-      draw();
-      const onSeeked = () => draw();
-      audio.addEventListener('seeked', onSeeked);
+      const sync = () => {
+        cancelAnimationFrame(frame);
+        draw();
+      };
+      sync();
+      const events = ['play', 'playing', 'pause', 'waiting', 'seeked', 'durationchange', 'loadedmetadata', 'timeupdate'] as const;
+      for (const ev of events) audio.addEventListener(ev, sync);
       return () => {
         cancelAnimationFrame(frame);
-        audio.removeEventListener('seeked', onSeeked);
+        for (const ev of events) audio.removeEventListener(ev, sync);
       };
     }
-  }, [status, deck, dragging, remote, dur]);
+  }, [status, deck, dragging, remote, dur, localDuration]);
 
   const fractionAt = (event: React.PointerEvent<HTMLElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -127,7 +134,8 @@ export function useScrubber() {
         if (durToUse > 0) seekRemote(frac * durToUse * 1000);
       } else {
         const audio = getAudio();
-        if (audio && Number.isFinite(audio.duration)) seek(frac * audio.duration);
+        const duration = audio && Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : localDuration;
+        if (audio && duration > 0) seek(frac * duration);
       }
       setDragging(null);
     },

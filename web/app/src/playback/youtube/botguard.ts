@@ -14,7 +14,9 @@ import type { BotGuardClient } from 'bgutils-js/botguard';
 import type { IBotguardClientSideBgChallenge, WebPoSignalOutput } from 'bgutils-js/shared-types';
 import type { WebPoMinter } from 'bgutils-js/webpo';
 import { getBridge } from '@/extension/bridge';
+import { isTauriDesktop } from '@/extension/tauriBridge';
 import { timed, trackLog } from '../trackLog';
+import { bridgeYtFetch } from './innertube';
 
 const REQUEST_KEY = 'O43z0dpjhgX20SCx4KAo';
 
@@ -54,11 +56,14 @@ class BotguardService {
       'x-user-agent': 'grpc-web-javascript/0.1',
     };
 
-    const challengeResponse = await fetch(buildURL('Create', true), {
-      method: 'POST',
-      headers,
-      body: JSON.stringify([REQUEST_KEY]),
-    });
+    const createUrl = buildURL('Create', true);
+    const challengeResponse = isTauriDesktop()
+      ? await bridgeYtFetch(new URL(createUrl), 'POST', headers, JSON.stringify([REQUEST_KEY]), undefined, false)
+      : await fetch(createUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify([REQUEST_KEY]),
+        });
     const challenge = parseChallengeData(await challengeResponse.json());
     if (!challenge) throw new Error('BotGuard returned no challenge');
     this.challenge = challenge;

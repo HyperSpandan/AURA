@@ -1,4 +1,5 @@
 import { PageHeader } from '@/components/PageHeader';
+import { isTauriDesktop } from '@/extension/tauriBridge';
 import { useDiscord } from '@/extension/useDiscord';
 import { DiscordIntegration, DiscordSettings } from './IntegrationSettings';
 import { settingsUi } from './settingsStyles';
@@ -18,8 +19,9 @@ export default function DiscordSettingsPage() {
         </section>
         {status.state === 'ready' && !status.discord.connected && (
           <p className={settingsUi.footer}>
-            Connect opens a page from the extension that reads your Discord session from a discord.com tab. The web player never
-            sees it. This uses your account’s own token, which Discord’s terms don’t allow.
+            {isTauriDesktop()
+              ? 'Connect signs in to Discord to show what you’re playing on your profile. This uses your account’s own token, which Discord’s terms don’t allow.'
+              : 'Connect opens a page from the extension that reads your Discord session from a discord.com tab. The web player never sees it. This uses your account’s own token, which Discord’s terms don’t allow.'}
           </p>
         )}
         {status.state === 'ready' && status.discord.connected && (

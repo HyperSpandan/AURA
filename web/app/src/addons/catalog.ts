@@ -44,18 +44,6 @@ export function mergeCatalog(local: Addon[], published: Published[]): Addon[] {
 
 export const DEFAULT_PUBLISHED_SOURCES: Published[] = [
   {
-    id: 'aura-netease',
-    name: 'AURA • NetEase Lossless',
-    url: 'https://aura-lossless.aura-music.workers.dev/netease/manifest.json',
-    enabled: true,
-  },
-  {
-    id: 'aura-monochrome',
-    name: 'AURA • Monochrome FLAC',
-    url: 'https://aura-lossless.aura-music.workers.dev/monochrome/manifest.json',
-    enabled: true,
-  },
-  {
     id: 'aura-archive',
     name: 'AURA • Internet Archive',
     url: 'https://aura-lossless.aura-music.workers.dev/archive/manifest.json',

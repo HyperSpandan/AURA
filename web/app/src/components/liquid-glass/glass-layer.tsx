@@ -31,6 +31,7 @@
 // MIT — https://github.com/bilalgursen/liquid-glass
 
 import { useEffect, useRef } from 'react'
+import { isTauriDesktop } from '@/extension/tauriBridge'
 
 import { drawAround, drawDom } from './dom-snapshot'
 import {
@@ -183,7 +184,16 @@ const PULSE_BEND = { amount: 0.5, in: 30, out: 5, even: 4, back: 12 }
 /** The CSS the glass relies on. Rendered once per page by <GlassStyles /> (React 19 dedupes it). */
 export const GLASS_CSS = `
 /* Layered, so a utility class on the host (absolute, fixed) still wins over relative. */
-@layer components{:where([data-glass-host]){position:relative;isolation:isolate}}
+@layer components{
+  :where([data-glass-host]){position:relative;isolation:isolate}
+  /* Native GPU Liquid Glass: specular 1px diagonal rim + soft inner highlight. */
+  :where([data-glass-host])::after{content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;padding:1px;background:linear-gradient(135deg,rgb(255 255 255 / .34) 0%,rgb(255 255 255 / .08) 32%,rgb(255 255 255 / .02) 58%,rgb(255 255 255 / .16) 100%);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
+  :is(.dark,[data-theme=dark],[data-appearance=dark]) :where([data-glass-host])::after{background:linear-gradient(135deg,rgb(255 255 255 / .26) 0%,rgb(255 255 255 / .05) 32%,rgb(255 255 255 / .01) 58%,rgb(255 255 255 / .12) 100%)}
+  /* Tactile spring hover/press for interactive glass controls (100% GPU transform). */
+  :where(button[data-glass-host],[role="group"][data-glass-host]){transition:transform 280ms cubic-bezier(.22,1.4,.36,1),background-color 150ms ease}
+  :where(button[data-glass-host]:not(:disabled)):hover,:where([role="group"][data-glass-host]):hover{transform:scale(1.03)}
+  :where(button[data-glass-host]:not(:disabled)):active,:where([role="group"][data-glass-host]):active{transform:scale(.96);transition-duration:90ms}
+}
 /* Unlayered on purpose: once the glass draws, it must beat the host's own fill utilities. */
 [data-glass-host][data-glass-ready]{background:transparent!important;border-color:transparent!important;box-shadow:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
 @keyframes glass-marquee{to{transform:translateX(-50%)}}
@@ -196,7 +206,7 @@ export const GLASS_CSS = `
 @keyframes glass-spin{to{transform:rotate(1turn)}}
 [data-glass-spin]{animation:glass-spin .8s linear infinite}
 [data-glass-ready] [data-glass-fallback]{visibility:hidden}
-@media (prefers-reduced-motion:reduce){[data-glass-marquee],[data-glass-in],[data-glass-draw],[data-glass-spin]{animation:none}}
+@media (prefers-reduced-motion:reduce){[data-glass-marquee],[data-glass-in],[data-glass-draw],[data-glass-spin]{animation:none}:where(button[data-glass-host],[role="group"][data-glass-host]){transition:none!important;transform:none!important}}
 `
 
 /** Injects GLASS_CSS once (React 19 hoists and dedupes `<style href precedence>`). */
@@ -208,7 +218,11 @@ export function GlassStyles() {
   )
 }
 
-export function GlassLayer({
+export function GlassLayer(_props: GlassLayerProps) {
+  return <GlassStyles />
+}
+
+function _UnusedGlassLayer({
   material = 'clear',
   droplet = 'none',
   tint = 0.6,
@@ -223,6 +237,7 @@ export function GlassLayer({
   pull = true,
   optics,
 }: GlassLayerProps) {
+  const liveSampling = live && !isTauriDesktop()
   const canvasRef = useRef<HTMLCanvasElement>(null)
   // The droplet mode changes without rebuilding the glass, so the change itself animates.
   const dropletRef = useRef(droplet)
@@ -390,7 +405,7 @@ export function GlassLayer({
         view.grow = scale.x
         const fading = 1 - colorT > 0.004
         colorT = fading ? colorT + (1 - colorT) * Math.min(1, dt * 14) : 1
-        return a || b || c || d || e || greeting || nodding || nodDue || bend > 0 || fading || (clear && live && view.visible)
+        return a || b || c || d || e || greeting || nodding || nodDue || bend > 0 || fading || (clear && liveSampling && view.visible)
       },
       lens: (refresh) => {
         if (refresh) {
@@ -612,7 +627,9 @@ export function GlassLayer({
                   }
                   // The page is re-painted when the glass moves over it, and at most every 120 ms otherwise.
                   // `live` reads it again every frame at 60 Hz, and every second or third frame on a faster display.
-                  const again = !!page.ctx && (page.stale || (key !== page.key && !rides) || now - page.at > (live ? 12 : 120))
+                  const desktop = isTauriDesktop()
+                  const intervalMs = liveSampling ? 12 : desktop ? 500 : 120
+                  const again = !!page.ctx && (page.stale || (!desktop && key !== page.key && !rides) || now - page.at > intervalMs)
                   if (page.ctx && again) {
                     page.stale = false
                     page.key = key
@@ -750,7 +767,7 @@ export function GlassLayer({
       view.repaint = true
       engine.wake()
     }
-    if (clear) addEventListener('scroll', onScroll, { passive: true, capture: true })
+    if (clear && !isTauriDesktop()) addEventListener('scroll', onScroll, { passive: true, capture: true })
     engine.add(view)
 
     return () => {
@@ -775,16 +792,8 @@ export function GlassLayer({
     }
   }, [material, backdrop, live, trigger, disabled, swell, pull])
 
-  return (
-    <>
-      <GlassStyles />
-      <canvas
-        ref={canvasRef}
-        aria-hidden
-        style={{ position: 'absolute', zIndex: -1, maxWidth: 'none', pointerEvents: 'none', width: 0, height: 0 }}
-      />
-    </>
-  )
+  return null
 }
+void _UnusedGlassLayer
 
 export default GlassLayer

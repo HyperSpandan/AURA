@@ -2614,17 +2614,17 @@ p, li { text-wrap: pretty; }
             <svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
           </div>
           <h3>Windows, macOS and Linux</h3>
-          <p>A desktop app with a sidebar, synced lyrics beside the page, the queue, Discord status and Last.fm scrobbling. Built for large screens.</p>
-          <div class="install-card-note">Desktop builds are undergoing updates. Coming soon!</div>
+          <p>A desktop app with a sidebar, synced lyrics beside the page, the queue, Discord status, offline downloads and Spotify Canvas. Built for large screens.</p>
+          <div class="install-card-note">Not signed by Apple or Microsoft yet, so the first launch shows a warning. On a Mac, right-click the app and choose Open.</div>
         </div>
         <div class="install-card-actions">
           <div class="install-chips-row" id="desktop-downloads">
-            <span class="install-chip is-disabled">Windows · Coming Soon</span>
-            <span class="install-chip is-disabled">macOS · Coming Soon</span>
-            <span class="install-chip is-disabled">Linux · Coming Soon</span>
+            <a class="install-chip is-featured" id="dl-win" href="https://github.com/HyperSpandan/AURA/releases/latest">Windows</a>
+            <a class="install-chip" id="dl-mac" href="https://github.com/HyperSpandan/AURA/releases/latest">macOS</a>
+            <a class="install-chip" id="dl-linux" href="https://github.com/HyperSpandan/AURA/releases/latest">Linux</a>
           </div>
           <div class="install-subtext">
-            Desktop releases will be available on GitHub Releases soon.
+            Also as an <a href="https://github.com/HyperSpandan/AURA/releases" target="_blank" rel="noopener">.msi</a>, <a href="https://github.com/HyperSpandan/AURA/releases" target="_blank" rel="noopener">.deb</a> and <a href="https://github.com/HyperSpandan/AURA/releases" target="_blank" rel="noopener">.AppImage</a> on GitHub Releases.
           </div>
         </div>
       </div>
@@ -4132,6 +4132,20 @@ p, li { text-wrap: pretty; }
       const span = tvBtn.querySelector("span");
       if (span) span.textContent = `APK for the TV${mb}`;
     }
+
+    // Desktop installers
+    const winAsset = assets.find((a) => /windows.*\.(exe|msi)$/i.test(a.name)) || assets.find((a) => /-setup\.exe$/i.test(a.name));
+    const macAsset = assets.find((a) => /macos.*\.dmg$/i.test(a.name)) || assets.find((a) => /\.dmg$/i.test(a.name));
+    const linuxAsset = assets.find((a) => /linux.*\.(AppImage|deb)$/i.test(a.name)) || assets.find((a) => /\.AppImage$/i.test(a.name));
+    const setDesktopChip = (id, label, asset) => {
+      const el = document.getElementById(id);
+      if (!el || !asset) return;
+      el.href = asset.browser_download_url;
+      el.textContent = asset.size ? `${label} · ${(asset.size / 1048576).toFixed(1)} MB` : label;
+    };
+    setDesktopChip("dl-win", "Windows", winAsset);
+    setDesktopChip("dl-mac", "macOS", macAsset);
+    setDesktopChip("dl-linux", "Linux", linuxAsset);
 
     // Checksums
     const sumsAsset = assets.find((a) => /sha256/i.test(a.name));

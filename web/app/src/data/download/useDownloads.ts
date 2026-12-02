@@ -7,6 +7,7 @@ import {
   type OfflineTrackRecord,
 } from './offlineStore';
 import { downloadTrack } from '@/playback/download';
+import { trackLog } from '@/playback/trackLog';
 
 interface DownloadsState {
   downloadedIds: Set<string>;
@@ -16,6 +17,7 @@ interface DownloadsState {
   tracks: Track[];
   totalBytes: number;
   initialized: boolean;
+  notice: { text: string; at: number } | null;
 
   init: () => Promise<void>;
   isDownloaded: (videoId: string) => boolean;
@@ -39,6 +41,7 @@ export const useDownloads = create<DownloadsState>()((set, get) => ({
   tracks: [],
   totalBytes: 0,
   initialized: false,
+  notice: null,
 
   init: async () => {
     if (get().initialized) return;
@@ -87,7 +90,7 @@ export const useDownloads = create<DownloadsState>()((set, get) => ({
 
     const nextDownloading = new Set(get().downloadingIds);
     nextDownloading.add(track.videoId);
-    set({ downloadingIds: nextDownloading });
+    set({ downloadingIds: nextDownloading, notice: { text: `Downloading “${track.title}”…`, at: Date.now() } });
 
     try {
       const record = await downloadTrack(track);
@@ -107,11 +110,17 @@ export const useDownloads = create<DownloadsState>()((set, get) => ({
         records: nextRecords,
         tracks: nextTracks,
         totalBytes,
+        notice: { text: `Downloaded “${track.title}”`, at: Date.now() },
       });
     } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      trackLog.e(`Offline download failed: ${msg}`, track.videoId);
       const nextDownloadingAfter = new Set(get().downloadingIds);
       nextDownloadingAfter.delete(track.videoId);
-      set({ downloadingIds: nextDownloadingAfter });
+      set({
+        downloadingIds: nextDownloadingAfter,
+        notice: { text: `Download failed: ${msg}`, at: Date.now() },
+      });
       throw error;
     }
   },

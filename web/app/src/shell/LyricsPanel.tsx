@@ -4,6 +4,7 @@ import { Check, ChevronDown, Loader2, Minus, Settings2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useCanvas } from '@/data/spotify/canvas';
 import { getBridge } from '@/extension/bridge';
+import { isTauriDesktop } from '@/extension/tauriBridge';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
 import { LyricClock } from '@/lyrics/clock';
 import { onUngrantedChange, ungrantedOrigins } from '@/lyrics/http';
@@ -102,7 +103,10 @@ function LyricsView({ ttml, full }: { ttml: string; full: boolean }) {
   const deck = usePlayer((s) => s.deck);
   const shown = useShownNowPlaying();
   const videoId = shown?.videoId;
+  const streamInfo = shown?.streamInfo;
   const remote = useControlling();
+  const remoteRef = useRef(remote);
+  remoteRef.current = remote;
 
   // Created by hand, with its TTML set before it's attached: am-lyrics starts
   // loading the moment it connects, and through React the properties arrive
@@ -120,8 +124,7 @@ function LyricsView({ ttml, full }: { ttml: string; full: boolean }) {
     const onLineClick = (event: Event) => {
       const timestamp = (event as CustomEvent<{ timestamp: number }>).detail?.timestamp;
       if (typeof timestamp === 'number') {
-        const target = useControlling();
-        if (target) {
+        if (remoteRef.current) {
           seekRemote(timestamp);
         } else {
           usePlayer.getState().seek(timestamp / 1000);
@@ -185,42 +188,55 @@ function LyricsView({ ttml, full }: { ttml: string; full: boolean }) {
       const clock = new LyricClock(audio.currentTime * 1000);
       let discontinuity = 0;
       let frame = 0;
+      const desktop = isTauriDesktop();
+      const readMs = () => Math.trunc(audio.currentTime * 1000);
       const tick = () => {
+        if (audio.paused) return;
         const now = performance.now();
-        // The reading and its stamp are taken together.
-        el.currentTime = clock.frame(now, Math.trunc(audio.currentTime * 1000), now, discontinuity);
+        const rawMs = readMs();
+        // On Tauri WKWebView, feed audio.currentTime directly so am-lyrics stays 1:1 with playback.
+        el.currentTime = desktop ? rawMs : clock.frame(now, rawMs, now, discontinuity);
         frame = requestAnimationFrame(tick);
       };
       const hold = () => {
         cancelAnimationFrame(frame);
-        const ms = audio.currentTime * 1000;
+        const ms = readMs();
         clock.hold(ms, performance.now());
         el.currentTime = ms;
       };
       const resume = () => {
         cancelAnimationFrame(frame);
+        if (audio.paused) {
+          hold();
+          return;
+        }
         clock.restart();
         frame = requestAnimationFrame(tick);
       };
       const onSeeking = () => {
         discontinuity++;
         if (audio.paused) hold();
+        else if (desktop) el.currentTime = readMs();
       };
       audio.addEventListener('seeking', onSeeking);
       audio.addEventListener('seeked', onSeeking);
+      audio.addEventListener('waiting', hold);
       audio.addEventListener('pause', hold);
       audio.addEventListener('play', resume);
+      audio.addEventListener('playing', resume);
       if (audio.paused) hold();
       else resume();
       return () => {
         cancelAnimationFrame(frame);
         audio.removeEventListener('seeking', onSeeking);
         audio.removeEventListener('seeked', onSeeking);
+        audio.removeEventListener('waiting', hold);
         audio.removeEventListener('pause', hold);
         audio.removeEventListener('play', resume);
+        audio.removeEventListener('playing', resume);
       };
     }
-  }, [deck, videoId, ttml, remote]);
+  }, [deck, videoId, streamInfo, ttml, remote]);
 
   // am-lyrics renders and scrolls itself; it only needs the space. Full screen fades it out at the top and bottom.
   return (
@@ -317,6 +333,7 @@ function ProviderPicker({ current, full }: { current: LyricsSourceId | null; ful
 }
 
 function PermissionNotice({ origins }: { origins: string[] }) {
+  if (isTauriDesktop()) return null;
   const names = origins.map((o) => new URL(o).host.replace(/^www\./, ''));
   return (
     <div className="mx-4 my-1.5 flex items-center gap-2.5 rounded-[10px] bg-quinary px-2.5 py-2 type-callout text-secondary">

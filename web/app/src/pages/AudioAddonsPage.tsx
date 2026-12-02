@@ -1,7 +1,9 @@
 import { ArrowUpRight } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { SiYoutubemusic } from 'react-icons/si';
 import { PageHeader } from '@/components/PageHeader';
+import { isTauriDesktop } from '@/extension/tauriBridge';
 import { addSource, allowSource, allowSources, checkAccess, syncPublished, useAddons } from '@/addons/client';
 import { JIOSAAVN_ORIGIN } from '@/addons/jiosaavn';
 import { Toggle } from './IntegrationSettings';
@@ -18,6 +20,8 @@ export default function AudioAddonsPage() {
   const setLossless = useAddons(s => s.setLossless);
   const jioSaavn = useAddons(s => s.jioSaavn);
   const setJioSaavn = useAddons(s => s.setJioSaavn);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const pendingAdd = searchParams.get('add')?.trim() || null;
   const [url, setUrl] = useState(''); const [notice, setNotice] = useState(''); const [busy, setBusy] = useState(false);
   const sources = useAddons(s => s.sources);
   const locked = useAddons(s => s.locked);
@@ -30,6 +34,19 @@ export default function AudioAddonsPage() {
     document.addEventListener('visibilitychange', again);
     return () => document.removeEventListener('visibilitychange', again);
   }, []);
+  const clearPendingAdd = () => {
+    const next = new URLSearchParams(searchParams);
+    next.delete('add');
+    setSearchParams(next, { replace: true });
+  };
+  const installPending = () => {
+    if (!pendingAdd) return;
+    setBusy(true);
+    void addSource(pendingAdd)
+      .then(() => { clearPendingAdd(); setNotice('Source added'); })
+      .catch(e => setNotice(message(e, 'Could not add source')))
+      .finally(() => setBusy(false));
+  };
   const add = () => {
     setBusy(true);
     void addSource(url)
@@ -41,9 +58,19 @@ export default function AudioAddonsPage() {
   return <div className={settingsUi.centered}>
     <PageHeader title="Audio sources" back={{ to: '/settings', label: 'Settings' }} />
     <div className={settingsUi.body}>
-      <p className="mx-4 mb-5 max-w-[64ch] type-body-reduced text-secondary text-pretty">Your sources, in your order. AURA looks for the same recording on each and plays the highest measured FLAC quality; equal quality keeps your order. Sources marked “Added by admin” are published by AURA, and you can turn them off or move them like your own.</p>
+      <p className="mx-4 mb-5 max-w-[64ch] type-body-reduced text-secondary text-pretty">Your sources, in your order. AURA looks for the same recording on each third-party source you add and plays the highest measured FLAC quality; equal quality keeps your order.</p>
+      {pendingAdd && (
+        <div className={`${settingsUi.group} mb-5 p-4`} role="region" aria-label="Install external audio source">
+          <p className="type-body-emphasized text-primary">Install external audio source?</p>
+          <p className="mt-1 break-all type-callout text-secondary">{pendingAdd}</p>
+          <div className="mt-3 flex gap-2">
+            <button type="button" className="ot-allow !mt-0 !px-4 !py-1.5 disabled:opacity-50" disabled={busy} onClick={installPending}>{busy ? 'Adding…' : 'Install'}</button>
+            <button type="button" className={settingsUi.inlineButton} disabled={busy} onClick={clearPendingAdd}>Cancel</button>
+          </div>
+        </div>
+      )}
       {sources.some(source => isOfficialAddon(source.url)) && <AddonVerification />}
-      {waiting.length > 0 && <div className="ot-access mb-5" role="status">
+      {!isTauriDesktop() && waiting.length > 0 && <div className="ot-access mb-5" role="status">
         <p><strong>{waiting.length === 1 ? `${waiting[0]!.name} needs your OK` : `${waiting.length} sources need your OK`}</strong>
           {waiting.length === 1 ? ' It' : ' They'} don’t let web pages ask {waiting.length === 1 ? 'it' : 'them'} directly, so the web player goes through the extension, which asks you once per host.</p>
         <button type="button" className="ot-allow" onClick={() => void allowSources(waiting).then(() => setNotice('Press Allow in the extension tab that opened, then come back here.')).catch(e => setNotice(message(e, 'Permission unavailable')))}>{waiting.length === 1 ? 'Allow' : 'Allow all'}</button>
@@ -83,13 +110,15 @@ export default function AudioAddonsPage() {
           </span>
           <input type="checkbox" role="switch" className={settingsUi.switch} checked={jioSaavn} onChange={e => setJioSaavn(e.target.checked)} />
         </label>
-        <div className={`${settingsUi.integrationPlain} !grid-cols-[minmax(0,1fr)_auto]`}>
-          <span className={settingsUi.rowText}>
-            <span>Access to JioSaavn</span>
-            <span className={settingsUi.rowDetail}>Its catalog is read through the extension: allow <code className="font-mono">www.jiosaavn.com</code> once.</span>
-          </span>
-          <button type="button" className={settingsUi.inlineButton} onClick={() => void allowSource(JIOSAAVN_ORIGIN).then(() => setNotice('Approve JioSaavn in the extension tab that opened.')).catch(e => setNotice(message(e, 'Permission unavailable')))}>Allow</button>
-        </div>
+        {!isTauriDesktop() && (
+          <div className={`${settingsUi.integrationPlain} !grid-cols-[minmax(0,1fr)_auto]`}>
+            <span className={settingsUi.rowText}>
+              <span>Access to JioSaavn</span>
+              <span className={settingsUi.rowDetail}>Its catalog is read through the extension: allow <code className="font-mono">www.jiosaavn.com</code> once.</span>
+            </span>
+            <button type="button" className={settingsUi.inlineButton} onClick={() => void allowSource(JIOSAAVN_ORIGIN).then(() => setNotice('Approve JioSaavn in the extension tab that opened.')).catch(e => setNotice(message(e, 'Permission unavailable')))}>Allow</button>
+          </div>
+        )}
       </section>
 
       <h2 className={settingsUi.sectionHeader}>Add a source</h2>
@@ -99,14 +128,16 @@ export default function AudioAddonsPage() {
           <input id="addon-url" type="url" required value={url} onChange={e => setUrl(e.target.value)} placeholder="https://your-addon.example/manifest.json" className="ot-field min-w-0 flex-[1_1_240px]" />
           <button className="ot-allow !mt-0 flex-none !px-5 !py-2 disabled:opacity-50" disabled={busy || !url}>{busy ? 'Checking…' : 'Add'}</button>
         </div>
-        <p className="mt-3 type-callout text-secondary">
-          A server that refuses web pages can still be added:{' '}
-          <button type="button" className="text-key hover:underline" onClick={() => void allowSource(url).then(() => setNotice('Approve access in the extension tab, then add the source again.')).catch(e => setNotice(message(e, 'Permission unavailable')))}>allow it through the extension</button>
-          , then add it again.
-        </p>
+        {!isTauriDesktop() && (
+          <p className="mt-3 type-callout text-secondary">
+            A server that refuses web pages can still be added:{' '}
+            <button type="button" className="text-key hover:underline" onClick={() => void allowSource(url).then(() => setNotice('Approve access in the extension tab, then add the source again.')).catch(e => setNotice(message(e, 'Permission unavailable')))}>allow it through the extension</button>
+            , then add it again.
+          </p>
+        )}
         {(notice || status) && <p role="status" className="mt-3 whitespace-pre-line type-body-tall text-primary">{notice || status}</p>}
       </form>
-      <p className={settingsUi.footer}>The web player plays direct FLAC from servers that allow it. Sources that need a verified lossless output are skipped, because a browser can’t confirm that route, and segmented add-on playback is in the Android app only.</p>
+      <p className={settingsUi.footer}>{isTauriDesktop() ? 'AURA Desktop plays direct and segmented (HLS/DASH) FLAC streams from servers that allow it.' : 'The web player plays direct FLAC from servers that allow it. Sources that need a verified lossless output are skipped, because a browser can’t confirm that route, and segmented add-on playback is in the Android app only.'}</p>
       <p className="mx-4 mt-4">
         <a href="https://hyperspandan.github.io/AURA/addons/" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 type-body-emphasized text-key hover:underline">
           Build an AURA add-on <ArrowUpRight size={14} />

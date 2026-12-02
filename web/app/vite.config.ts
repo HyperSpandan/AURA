@@ -45,6 +45,9 @@ export default defineConfig({
           if (id.includes('node_modules/lucide-react') || id.includes('node_modules/react-icons')) {
             return 'vendor-icons';
           }
+          if (id.includes('node_modules/youtubei.js')) {
+            return 'vendor-youtubei';
+          }
         },
       },
     },

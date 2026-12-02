@@ -143,7 +143,7 @@ AURA is completely free, ad-free, and independently developed. If you love using
 
 ## ⚖️ Disclaimer
 
-AURA is an independent third-party client and is not affiliated with, endorsed by, or associated with Google, YouTube, Spotify, or any of their subsidiaries. All product names, logos, trademarks, and registered trademarks belong to their respective owners.
+AURA is an independent, open-source client-side player and is not affiliated with, endorsed by, or associated with Google, YouTube, Spotify, Apple, Discord, or any of their subsidiaries. AURA does not host, store, or distribute any audio or media files; external audio sources are third-party add-ons supplied by the user. All product names, logos, trademarks, and registered trademarks belong to their respective owners.
 
 ---
 

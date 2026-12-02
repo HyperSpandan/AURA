@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { Track } from '@/data/music/types';
 import { getAudio, partyPlayer, setConnectHooks, usePlayer, type NowPlaying } from '@/state/player';
+import { isTauriDesktop } from '@/extension/tauriBridge';
 import { toRoomTrack } from '@/together/room';
 import { qualityLabel } from '@/shell/quality';
 import { ConnectGroup } from './group';
@@ -31,10 +32,13 @@ interface Saved {
 
 function defaultName(): string {
   const ua = navigator.userAgent;
-  const browser = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
   const os = /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'Mac' : /Android/.test(ua) ? 'Android' : /CrOS/.test(ua) ? 'ChromeOS' : /Linux/.test(ua) ? 'Linux' : '';
+  if (isTauriDesktop()) return os ? `AURA Desktop (${os})` : 'AURA Desktop';
+  const browser = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
   return os ? `${browser} on ${os}` : browser;
 }
+
+const LEGACY_BROWSER_NAME = /^(Edge|Opera|Firefox|Chrome|Safari|Browser)( on .+)?$/;
 
 function load(): Saved {
   let saved: Partial<Saved> & { consent?: boolean | null } = {};
@@ -43,10 +47,13 @@ function load(): Saved {
   } catch {
     // A blocked or broken store starts fresh.
   }
+  const name = isTauriDesktop() && (!saved.name || LEGACY_BROWSER_NAME.test(saved.name))
+    ? defaultName()
+    : (saved.name ?? defaultName());
   return {
     secret: saved.secret ?? null,
     id: saved.id ?? crypto.randomUUID().replace(/-/g, '').slice(0, 12),
-    name: saved.name ?? defaultName(),
+    name,
     enabled: saved.enabled ?? true,
     // Asked for, never assumed (`accountSync` was a default-on switch before).
     accountSync: saved.consent ?? null,

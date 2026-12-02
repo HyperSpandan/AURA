@@ -1,6 +1,7 @@
 import { AudioLines, Plus } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import { useUi } from '@/state/ui';
+import { isTauriDesktop } from '@/extension/tauriBridge';
 import { DeviceIcon, doing } from './parts';
 import { transferTo, useConnect } from './connect';
 
@@ -32,7 +33,7 @@ export function DevicesPanel() {
               <span className={icon}><DeviceIcon form="web" /></span>
               <span className="min-w-0">
                 <span className={`block truncate type-body-emphasized ${view.activeId === view.myId ? 'text-key' : 'text-primary'}`}>{name}</span>
-                {line('This browser', view.activeId === view.myId)}
+                {line(isTauriDesktop() ? 'This device' : 'This browser', view.activeId === view.myId)}
               </span>
               {view.activeId === view.myId && <AudioLines size={18} className="text-key" />}
             </button>

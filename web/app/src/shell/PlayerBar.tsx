@@ -19,7 +19,6 @@ import type { Track } from '@/data/music/types';
 import { useLyrics } from '@/lyrics/useLyrics';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
-import { RangeSlider } from '@/components/liquid-glass/controls/RangeSlider';
 import { GlassCard } from '@/components/liquid-glass/glass-card';
 import { Lcd } from './Lcd';
 import { useControlling, sendVolume, fromCTrack } from '@/connect/connect';
@@ -57,30 +56,26 @@ function VolumeControl({ open, onOpen }: { open: boolean; onOpen: () => void }) 
   const level = remote ? (remote.state?.volume ?? 1) : (muted ? 0 : volume);
   return (
     <>
-      <div
-        className={`absolute top-[calc(50%-11px)] right-[33px] w-28 -translate-y-1/2 transition-[opacity,translate] [&>div]:!gap-0.5 [&>div>div:first-child]:!text-[11px] [&>div>div:first-child]:!leading-tight ${
-          open ? 'pointer-events-auto translate-none opacity-100' : 'pointer-events-none translate-x-2 opacity-0'
-        }`}
-      >
-        <RangeSlider
-          size="sm"
-          min={0}
-          max={100}
-          step={1}
-          value={Math.round(level * 100)}
-          startIcon="none"
-          endIcon="none"
-          label="Volume"
-          onChange={(pct) => {
-            const v = pct / 100;
-            if (remote) {
-              sendVolume(v);
-            } else {
-              setVolume(v);
-            }
-          }}
-        />
-      </div>
+      <input
+        className={slider}
+        data-open={open || undefined}
+        type="range"
+        min={0}
+        max={1}
+        step={0.01}
+        value={level}
+        aria-label="Volume"
+        tabIndex={open ? 0 : -1}
+        style={{ '--fill': `${level * 100}%` } as React.CSSProperties}
+        onChange={(e) => {
+          const v = Number(e.currentTarget.value);
+          if (remote) {
+            sendVolume(v);
+          } else {
+            setVolume(v);
+          }
+        }}
+      />
       <button
         className={action}
         aria-label={muted ? 'Unmute' : 'Mute'}
@@ -150,8 +145,8 @@ export function PlayerBar() {
       data-panel-open={sidePanel !== null}
     >
       <GlassCard
-        live
-        blur={6}
+        native
+        blur={24}
         tint={0.62}
         data-player-origin
         className="group/pill pointer-events-auto relative grid h-(--player-pill-height) w-[min(668px,100%)] grid-cols-[184px_minmax(180px,427px)_minmax(57px,auto)] items-center rounded-pill px-4 transition-[translate] duration-(--duration-panel) ease-(--ot-ease-emph) group-data-[panel-open=true]/bar:w-[min(668px,100%-var(--side-panel-width)-20px)] group-data-[panel-open=true]/bar:-translate-x-[calc((var(--side-panel-width)+20px)/2)]"

@@ -3,6 +3,7 @@ import { currentConfig } from '@/config/remote';
 import { endpoint, flacInfo, manifestOf, matches, publicHttps, qualityParams, type Addon, type CatalogTrack, type Recording } from '@aura/shared/addons';
 import { BridgeCallError } from '@aura/shared/bridge';
 import { getBridge } from '@/extension/bridge';
+import { isTauriDesktop } from '@/extension/tauriBridge';
 import { DEFAULT_PUBLISHED_SOURCES, fetchPublished, mergeCatalog } from './catalog';
 import { needsVerification, verificationHeaders } from './verification';
 const KEY = 'aura:audio-addons';
@@ -33,7 +34,7 @@ function read(): Addon[] {
     return defaultSources();
   }
 }
-function readSaavn(): boolean { try { return localStorage.getItem(SAAVN_KEY) !== 'false'; } catch { return true; } }
+function readSaavn(): boolean { try { return localStorage.getItem(SAAVN_KEY) === 'true'; } catch { return false; } }
 function readLossless(): boolean { try { return localStorage.getItem(LOSSLESS_KEY) !== 'false'; } catch { return true; } }
 
 export const useAddons = create<{
@@ -175,7 +176,7 @@ export async function checkAccess(): Promise<void> {
   }));
 }
 /** [cors]: whether the file's server lets a page read it; [stated]: the format is the source's word, as the browser couldn't read the header. */
-export type LosslessResult = { url: string; provider: string; bits: number; rate: number; duration: number; sourceId: string; cors: boolean; stated: boolean };
+export type LosslessResult = { url: string; provider: string; bits: number; rate: number; duration: number; sourceId: string; cors: boolean; stated: boolean; manifest?: 'hls' | 'dash' };
 /** Every verified file, best first, and why each other source had nothing. */
 export type LosslessSearch = { ranked: LosslessResult[]; notes: string[]; transient: boolean };
 /** Errors worth asking again about a little later: the server erred or was busy, it didn't say no. */
@@ -213,7 +214,17 @@ async function checkSourceSteps(source: Addon, recording: Recording): Promise<Lo
     throw error;
   }
   if (!stream.url) throw new NoMatch('no stream for the match');
-  if (stream.encrypted || (stream.manifest && stream.manifest !== 'none')) throw new NoMatch('only a segmented or encrypted stream, which plays on Android');
+  if (stream.encrypted) throw new NoMatch('only an encrypted stream, which plays on Android');
+  if (stream.manifest && stream.manifest !== 'none') {
+    const segType = stream.manifest === 'hls' || stream.manifest === 'dash' ? stream.manifest : null;
+    if (!isTauriDesktop() || !segType) {
+      throw new NoMatch('only a segmented or encrypted stream, which plays on Android');
+    }
+    const url = publicHttps(stream.url).href;
+    const bits = Number(stream.bitDepth) || 16;
+    const rate = Number(stream.sampleRate) || 44100;
+    return { url, provider: manifest.name, bits, rate, duration: match.duration, sourceId: source.id, cors: true, stated: true, manifest: segType };
+  }
   const url = publicHttps(stream.url).href;
   let r: Response;
   try {
