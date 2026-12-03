@@ -2321,8 +2321,8 @@ p, li { text-wrap: pretty; }
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
         <span id="star-count">GitHub</span>
       </a>
-      <a class="tape-btn" data-latest-apk href="https://github.com/HyperSpandan/AURA/releases/latest">
-        <span>Get <span id="ver-badge">v1.0.1</span> APK</span>
+      <a class="tape-btn" id="nav-dl-btn" data-latest-device href="https://github.com/HyperSpandan/AURA/releases/latest">
+        <span id="nav-dl-text">Get <span id="ver-badge">v2.0.0</span></span>
       </a>
     </div>
   </div>
@@ -2335,13 +2335,13 @@ p, li { text-wrap: pretty; }
       <h1 class="hero-title"><span class="hl" style="--i:0"><span>Every song.</span></span><span class="hl" style="--i:1"><span><mark>Zero ads.</mark></span></span></h1>
       <p class="hero-lede hero-enter" style="--d:140ms">Open-source music streaming for the YouTube Music catalog—built with 3D Cover Flow, lossless FLAC add&#8209;ons, 8,000+ AutoEq curves, and live Nostr&nbsp;rooms.</p>
       <div class="hero-actions hero-enter" style="--d:220ms">
-        <a class="btn-signal" data-latest-apk href="https://github.com/HyperSpandan/AURA/releases/latest">
-          <span>Download APK</span>
+        <a class="btn-signal" id="hero-dl-btn" data-latest-device href="https://github.com/HyperSpandan/AURA/releases/latest">
+          <span id="hero-dl-text">Download</span>
           <span aria-hidden="true">→</span>
         </a>
         <a class="btn-outline" href="player/">Open Web Player</a>
       </div>
-      <p class="hero-specs hero-enter" style="--d:290ms"><strong id="dl-size">Release APK · Ready</strong> · Zero account · Android, Desktop, iOS &amp; TV · GPL-3.0</p>
+      <p class="hero-specs hero-enter" style="--d:290ms"><strong id="dl-size">Release · Ready</strong> · Zero account · Android, Desktop, iOS &amp; TV · GPL-3.0</p>
     </div>
 
     <div class="hero-visual" id="hero-visual">
@@ -4079,10 +4079,56 @@ p, li { text-wrap: pretty; }
     return r.json();
   }
 
+  function detectDeviceOS() {
+    const ua = navigator.userAgent || "";
+    const plat = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+    if (/Android/i.test(ua)) return "android";
+    if (/iPhone|iPad|iPod/i.test(ua) || (/Mac/i.test(plat) && navigator.maxTouchPoints > 1)) return "ios";
+    if (/Win/i.test(plat) || /Windows/i.test(ua)) return "windows";
+    if (/Mac|Darwin/i.test(plat) || /Mac OS/i.test(ua)) return "macos";
+    if (/Linux/i.test(plat) || /Linux/i.test(ua)) return "linux";
+    return "android";
+  }
+
+  function applyDeviceLabels(tag, asset, os) {
+    const labels = {
+      android: { hero: "Download APK", nav: `Get ${tag} APK`, spec: "APK" },
+      windows: { hero: "Download for Windows", nav: `Get ${tag} for Windows`, spec: "Windows" },
+      macos: { hero: "Download for macOS", nav: `Get ${tag} for macOS`, spec: "macOS" },
+      linux: { hero: "Download for Linux", nav: `Get ${tag} for Linux`, spec: "Linux" },
+      ios: { hero: "Download for iOS", nav: `Get ${tag}`, spec: "iOS" },
+    };
+    const cfg = labels[os] || labels.android;
+    const heroText = document.getElementById("hero-dl-text");
+    if (heroText) heroText.textContent = cfg.hero;
+    const navText = document.getElementById("nav-dl-text");
+    if (navText) navText.textContent = cfg.nav;
+    const heroBtn = document.getElementById("hero-dl-btn");
+    const navBtn = document.getElementById("nav-dl-btn");
+    if (os === "ios") {
+      if (heroBtn) heroBtn.href = "#install";
+      if (navBtn) navBtn.href = "#install";
+    } else if (asset && asset.browser_download_url) {
+      if (heroBtn) heroBtn.href = asset.browser_download_url;
+      if (navBtn) navBtn.href = asset.browser_download_url;
+    }
+    const dlSize = document.getElementById("dl-size");
+    if (dlSize) {
+      if (asset && asset.size) {
+        const mb = (asset.size / 1048576).toFixed(1);
+        dlSize.textContent = `${tag} · ${mb} MB ${cfg.spec}`;
+      } else {
+        dlSize.textContent = `${tag} · ${cfg.spec}`;
+      }
+    }
+  }
+
+  applyDeviceLabels("v2.0.0", null, detectDeviceOS());
+
   function applyReleases(list) {
     if (!Array.isArray(list) || !list.length) return;
     const rel = list.find((r) => !r.draft && !r.prerelease) || list[0];
-    const tag = rel.tag_name || "v1.0.1";
+    const tag = rel.tag_name || "v2.0.0";
     const verBadge = document.getElementById("ver-badge");
     if (verBadge) verBadge.textContent = tag;
     const clTag = document.getElementById("changelog-tag");
@@ -4094,10 +4140,16 @@ p, li { text-wrap: pretty; }
     const primaryUrl = primary ? primary.browser_download_url : (rel.html_url || "https://github.com/HyperSpandan/AURA/releases/latest");
     document.querySelectorAll("[data-latest-apk]").forEach((a) => { a.href = primaryUrl; });
 
+    const winAsset = assets.find((a) => /windows.*\.(exe|msi)$/i.test(a.name)) || assets.find((a) => /-setup\.exe$/i.test(a.name));
+    const macAsset = assets.find((a) => /macos.*\.dmg$/i.test(a.name)) || assets.find((a) => /\.dmg$/i.test(a.name));
+    const linuxAsset = assets.find((a) => /linux.*\.(AppImage|deb)$/i.test(a.name)) || assets.find((a) => /\.AppImage$/i.test(a.name));
+
+    const os = detectDeviceOS();
+    const deviceAsset = os === "windows" ? winAsset : os === "macos" ? macAsset : os === "linux" ? linuxAsset : primary;
+    applyDeviceLabels(tag, deviceAsset || primary || { browser_download_url: primaryUrl }, os);
+
     if (primary && primary.size) {
       const mb = (primary.size / 1048576).toFixed(1);
-      const dlSize = document.getElementById("dl-size");
-      if (dlSize) dlSize.textContent = `${tag} · ${mb} MB APK`;
       const verNote = document.getElementById("ver-note");
       if (verNote) verNote.textContent = `Latest: ${tag} · ${mb} MB (${primary.name})`;
       const androidBtnText = document.getElementById("android-btn-text");
@@ -4134,9 +4186,6 @@ p, li { text-wrap: pretty; }
     }
 
     // Desktop installers
-    const winAsset = assets.find((a) => /windows.*\.(exe|msi)$/i.test(a.name)) || assets.find((a) => /-setup\.exe$/i.test(a.name));
-    const macAsset = assets.find((a) => /macos.*\.dmg$/i.test(a.name)) || assets.find((a) => /\.dmg$/i.test(a.name));
-    const linuxAsset = assets.find((a) => /linux.*\.(AppImage|deb)$/i.test(a.name)) || assets.find((a) => /\.AppImage$/i.test(a.name));
     const setDesktopChip = (id, label, asset) => {
       const el = document.getElementById(id);
       if (!el || !asset) return;
