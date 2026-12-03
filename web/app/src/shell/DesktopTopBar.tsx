@@ -1,9 +1,14 @@
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Minus, Square, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { GlassButtonGroup, GlassButtonGroupItem, GlassButtonGroupSeparator } from '@/components/liquid-glass/glass-button-group';
 import { SearchField } from '@/components/music/SearchField';
-import { isTauriDesktop } from '@/extension/tauriBridge';
+import { isMacDesktop, isTauriDesktop } from '@/extension/tauriBridge';
+
+function windowControl(action: 'minimize' | 'toggleMaximize' | 'close') {
+  const w = window as unknown as { __TAURI_INTERNALS__?: { invoke: (cmd: string, args: Record<string, unknown>) => Promise<void> } };
+  void w.__TAURI_INTERNALS__?.invoke('desktop_window_control', { action });
+}
 
 export function DesktopTopBar() {
   const navigate = useNavigate();
@@ -73,12 +78,44 @@ export function DesktopTopBar() {
         />
       </div>
 
-      {/* Right spacer to keep search centered */}
-      <div
-        {...(isTauriDesktop() ? { 'data-tauri-drag-region': true } : {})}
-        className="w-[72px] h-full"
-        aria-hidden="true"
-      />
+      {/* Right: Windows/Linux caption controls or spacer to keep search centered */}
+      {isTauriDesktop() && !isMacDesktop() ? (
+        <div className="flex items-center gap-1 -mr-3">
+          <button
+            type="button"
+            onClick={() => windowControl('minimize')}
+            aria-label="Minimize"
+            title="Minimize"
+            className="flex h-8 w-9 items-center justify-center rounded-md text-secondary transition-colors hover:bg-white/[0.08] hover:text-primary"
+          >
+            <Minus size={15} strokeWidth={2} />
+          </button>
+          <button
+            type="button"
+            onClick={() => windowControl('toggleMaximize')}
+            aria-label="Maximize"
+            title="Maximize"
+            className="flex h-8 w-9 items-center justify-center rounded-md text-secondary transition-colors hover:bg-white/[0.08] hover:text-primary"
+          >
+            <Square size={12} strokeWidth={2} />
+          </button>
+          <button
+            type="button"
+            onClick={() => windowControl('close')}
+            aria-label="Close"
+            title="Close"
+            className="flex h-8 w-9 items-center justify-center rounded-md text-secondary transition-colors hover:bg-red-500/85 hover:text-white"
+          >
+            <X size={15} strokeWidth={2} />
+          </button>
+        </div>
+      ) : (
+        <div
+          {...(isTauriDesktop() ? { 'data-tauri-drag-region': true } : {})}
+          className="w-[72px] h-full"
+          aria-hidden="true"
+        />
+      )}
     </header>
   );
 }

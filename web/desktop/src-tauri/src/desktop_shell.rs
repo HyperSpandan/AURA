@@ -269,6 +269,29 @@ pub async fn desktop_check_updates(app: AppHandle, install: Option<bool>) -> Res
     check_updates_inner(&app, install.unwrap_or(false)).await
 }
 
+#[tauri::command]
+pub fn desktop_window_control(app: AppHandle, action: String) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    match action.as_str() {
+        "minimize" => {
+            let _ = win.minimize();
+        }
+        "toggleMaximize" => {
+            if win.is_maximized().unwrap_or(false) {
+                let _ = win.unmaximize();
+            } else {
+                let _ = win.maximize();
+            }
+        }
+        "close" => {
+            let _ = win.hide();
+        }
+        _ => {}
+    }
+}
+
 pub fn setup_menu_and_tray(app: &AppHandle) -> Result<(), String> {
     // 1. Application Menu (cross-platform macOS + Windows)
     let update_item = MenuItem::with_id(app, "app.check_updates", "Check for Updates…", true, None::<&str>)
@@ -338,7 +361,12 @@ pub fn setup_menu_and_tray(app: &AppHandle) -> Result<(), String> {
 
     let app_menu = Menu::with_items(app, &[&app_submenu, &edit_submenu, &playback_submenu, &window_submenu])
         .map_err(|e| e.to_string())?;
-    let _ = app.set_menu(app_menu);
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.set_menu(app_menu);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app_menu;
 
     app.on_menu_event(|app_handle, event| {
         match event.id().as_ref() {

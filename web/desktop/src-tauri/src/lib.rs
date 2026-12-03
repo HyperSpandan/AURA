@@ -348,6 +348,10 @@ pub fn run() {
             app.manage(discord::DiscordService::new());
             app.manage(desktop_shell::WindowStateStore::load(app.handle()));
             desktop_shell::restore_window_state(app.handle());
+            #[cfg(target_os = "windows")]
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_decorations(false);
+            }
             let _ = desktop_shell::setup_menu_and_tray(app.handle());
             desktop_shell::setup_global_media_shortcuts(app.handle());
             Ok(())
@@ -358,6 +362,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             bridge_call,
             desktop_shell::desktop_check_updates,
+            desktop_shell::desktop_window_control,
             offline::offline_save,
             offline::offline_download_url,
             offline::offline_list,
@@ -368,6 +373,13 @@ pub fn run() {
             offline::offline_delete,
             offline::offline_clear,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running AURA desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building AURA desktop")
+        .run(|app_handle, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                desktop_shell::show_main_window(app_handle);
+            }
+            let _ = (&app_handle, &event);
+        });
 }
