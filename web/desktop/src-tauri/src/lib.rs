@@ -222,10 +222,13 @@ async fn bridge_call(app: AppHandle, call: BridgeCall) -> BridgeResult {
             Err(e) => err(e),
         },
         "yt.authState" => ok(fetch_yt_auth_state(&app, client).await),
-        "yt.signIn" => match open_yt_signin(app.clone(), client.clone()) {
-            Ok(()) => ok(json!({})),
-            Err(e) => err(e),
-        },
+        "yt.signIn" => {
+            let add_account = call.params.get("addAccount").and_then(|v| v.as_bool()).unwrap_or(false);
+            match open_yt_signin(app.clone(), client.clone(), add_account) {
+                Ok(()) => ok(json!({})),
+                Err(e) => err(e),
+            }
+        }
         "yt.setConnected" => {
             let connected = call.params.get("connected").and_then(|v| v.as_bool()).unwrap_or(true);
             {

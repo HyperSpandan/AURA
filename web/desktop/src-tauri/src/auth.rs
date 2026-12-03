@@ -303,13 +303,18 @@ pub async fn fetch_yt_auth_state(app: &AppHandle, client: &reqwest::Client) -> V
 
 const SIGNIN_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 
-pub fn open_yt_signin(app: AppHandle, client: reqwest::Client) -> Result<(), String> {
+pub fn open_yt_signin(app: AppHandle, client: reqwest::Client, add_account: bool) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window("yt-signin") {
         let _ = existing.set_focus();
         return Ok(());
     }
-    let url = WebviewUrl::External(
+    let target = if add_account {
+        "https://accounts.google.com/AddSession?service=youtube&continue=https://www.youtube.com/"
+    } else {
         "https://accounts.google.com/ServiceLogin?service=youtube&continue=https://www.youtube.com/"
+    };
+    let url = WebviewUrl::External(
+        target
             .parse()
             .map_err(|e| format!("{e}"))?,
     );

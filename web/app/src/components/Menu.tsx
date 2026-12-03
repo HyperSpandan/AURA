@@ -110,6 +110,7 @@ export function Menu({ anchor, placement = 'below-end', onClose, label, children
 
 interface MenuItemProps {
   onSelect: () => void;
+  href?: string;
   icon?: ReactNode;
   /** Shows a checkmark (a radio-style choice); null leaves the space empty. */
   checked?: boolean | null;
@@ -120,20 +121,40 @@ interface MenuItemProps {
   children: ReactNode;
 }
 
-export function MenuItem({ onSelect, icon, checked, destructive, disabled, trailing, children }: MenuItemProps) {
+export function MenuItem({ onSelect, href, icon, checked, destructive, disabled, trailing, children }: MenuItemProps) {
+  const cls = "flex min-h-7 w-full items-center gap-2 rounded-[5px] px-2 py-1 text-start type-body text-primary enabled:hover:bg-quinary focus-visible:bg-quinary disabled:text-tertiary data-destructive:text-destructive hover:bg-quinary";
+  const content = (
+    <>
+      {checked !== undefined && <span className="inline-grid w-3.5 flex-none place-items-center text-key">{checked && <Check size={14} strokeWidth={2.6} />}</span>}
+      {icon && <span className="inline-grid w-5 flex-none place-items-center text-secondary">{icon}</span>}
+      <span className="min-w-0 flex-1 truncate">{children}</span>
+      {trailing && <span className="flex-none text-secondary">{trailing}</span>}
+    </>
+  );
+  if (href && !disabled) {
+    return (
+      <a
+        className={cls}
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+        role="menuitem"
+        onClick={onSelect}
+      >
+        {content}
+      </a>
+    );
+  }
   return (
     <button
-      className="flex min-h-7 w-full items-center gap-2 rounded-[5px] px-2 py-1 text-start type-body text-primary enabled:hover:bg-quinary focus-visible:bg-quinary disabled:text-tertiary data-destructive:text-destructive"
+      className={cls}
       role={checked === undefined ? 'menuitem' : 'menuitemradio'}
       aria-checked={checked === undefined ? undefined : !!checked}
       data-destructive={destructive || undefined}
       disabled={disabled}
       onClick={onSelect}
     >
-      {checked !== undefined && <span className="inline-grid w-3.5 flex-none place-items-center text-key">{checked && <Check size={14} strokeWidth={2.6} />}</span>}
-      {icon && <span className="inline-grid w-5 flex-none place-items-center text-secondary">{icon}</span>}
-      <span className="min-w-0 flex-1 truncate">{children}</span>
-      {trailing && <span className="flex-none text-secondary">{trailing}</span>}
+      {content}
     </button>
   );
 }

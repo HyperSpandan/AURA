@@ -87,6 +87,9 @@ export class YouTubeEngine {
   private direct: ResolvedPlayer | null = null;
   private preferredCodecs: string[];
   private addonTrack: LoadedTrack | null = null;
+  private stallTimer: ReturnType<typeof setTimeout> | null = null;
+  private stallAt = -1;
+  private retriedStallAt = -1;
 
   /** Raised when a track can't be played at all, after every fallback. */
   onFatal: (videoId: string, message: string, permanent: boolean) => void = () => {};
@@ -99,6 +102,59 @@ export class YouTubeEngine {
     // otherwise, which is Safari: unsupported, but it must not crash.
     const opus = typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('audio/webm; codecs="opus"');
     this.preferredCodecs = opus ? ['opus', 'mp4a'] : ['mp4a'];
+
+    const clearStall = () => {
+      if (this.stallTimer !== null) {
+        clearTimeout(this.stallTimer);
+        this.stallTimer = null;
+      }
+    };
+    const armStall = () => {
+      if (this.audio.paused || this.loading || !this.current) return;
+      if (this.stallTimer !== null) return;
+      this.stallAt = this.audio.currentTime;
+      this.stallTimer = setTimeout(() => {
+        this.stallTimer = null;
+        this.recoverFromStall();
+      }, 8_000);
+    };
+    audio.addEventListener('waiting', armStall);
+    audio.addEventListener('stalled', armStall);
+    audio.addEventListener('playing', clearStall);
+    audio.addEventListener('pause', clearStall);
+    audio.addEventListener('ended', clearStall);
+    audio.addEventListener('timeupdate', () => {
+      if (this.stallTimer !== null && Math.abs(this.audio.currentTime - this.stallAt) > 0.15) {
+        clearStall();
+      }
+    });
+  }
+
+  private recoverFromStall(): void {
+    const current = this.current;
+    if (!current || this.loading || this.audio.paused) return;
+    if (Math.abs(this.audio.currentTime - this.stallAt) > 0.15) return;
+    const resumeAt = this.audio.currentTime;
+    if (this.player && Math.abs(this.retriedStallAt - resumeAt) > 1) {
+      this.retriedStallAt = resumeAt;
+      trackLog.w(`Playback stalled at ${resumeAt.toFixed(1)}s; retrying stream`, current.videoId);
+      this.player.retryStreaming(RETRY_STREAMING_SECONDS);
+      this.stallTimer = setTimeout(() => {
+        this.stallTimer = null;
+        this.recoverFromStall();
+      }, 6_000);
+      return;
+    }
+    trackLog.w(`Playback remained stalled at ${resumeAt.toFixed(1)}s; switching client`, current.videoId);
+    this.current = null;
+    excludeClient(current.videoId, current.client, 'playback stalled', current.signed);
+    this.load(current.videoId, { startSec: resumeAt, autoplay: true })
+      .then((track) => this.onRecovered(track))
+      .catch((failure: unknown) => {
+        if (failure instanceof SupersededError) return;
+        void this.stop();
+        this.onFatal(current.videoId, describe(failure), failure instanceof UnplayableError);
+      });
   }
 
   private async ensurePlayer(): Promise<shaka.Player> {
@@ -671,15 +727,19 @@ export class YouTubeEngine {
     }
     const current = this.current;
     const line = `Shaka error ${error.code} (severity ${error.severity}): ${describe(error)}`;
-    if (!isRefusal(error)) {
-      trackLog.d(line, current?.videoId ?? null);
+    const refusal = isRefusal(error);
+    if (error.severity !== shaka.util.Error.Severity.CRITICAL) {
+      if (refusal) trackLog.w(line, current?.videoId ?? null);
+      else trackLog.d(line, current?.videoId ?? null);
       return;
     }
     trackLog.w(line, current?.videoId ?? null);
-    if (this.loading || !current || error.severity !== shaka.util.Error.Severity.CRITICAL) return;
+    if (this.loading || !current) return;
     // Recover once per track and client; later errors from the same stream are echoes.
     this.current = null;
-    excludeClient(current.videoId, current.client, `stream error ${error.code}`, current.signed);
+    if (refusal) {
+      excludeClient(current.videoId, current.client, `stream error ${error.code}`, current.signed);
+    }
     const resumeAt = this.audio.currentTime;
     const wasPlaying = !this.audio.paused;
     this.load(current.videoId, { startSec: resumeAt, autoplay: wasPlaying })
@@ -692,6 +752,11 @@ export class YouTubeEngine {
   }
 
   async stop(): Promise<void> {
+    if (this.stallTimer !== null) {
+      clearTimeout(this.stallTimer);
+      this.stallTimer = null;
+    }
+    this.retriedStallAt = -1;
     this.generation++;
     this.addonTrack = null;
     this.current = null;

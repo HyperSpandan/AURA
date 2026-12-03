@@ -130,11 +130,14 @@ export function AccountButton({ compact = false }: { compact?: boolean }) {
           ))}
           <MenuSeparator />
           <MenuItem
+            href={isTauriDesktop() ? undefined : SIGN_IN_URL.replace('ServiceLogin', 'AddSession')}
             onSelect={() => {
               close();
-              window.open(SIGN_IN_URL.replace('ServiceLogin', 'AddSession'), '_blank', 'noreferrer');
+              if (isTauriDesktop()) {
+                void getBridge()?.call('yt.signIn', { addAccount: true } as unknown as Record<string, never>);
+              }
             }}
-            trailing={<ArrowUpRight size={13} />}
+            trailing={isTauriDesktop() ? undefined : <ArrowUpRight size={13} />}
           >
             Add Account
           </MenuItem>
