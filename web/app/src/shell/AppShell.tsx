@@ -27,7 +27,7 @@ import { initConnect } from '@/connect/connect';
 import { OfflinePage } from '@/components/music/OfflinePage';
 import { OpeningIntro } from '@/components/OpeningIntro';
 import { useIsOnline } from '@/lib/useIsOnline';
-import { usePlayer } from '@/state/player';
+import { usePlayer, warmPlayer } from '@/state/player';
 import { useDownloads } from '@/data/download/useDownloads';
 
 const FullScreenPlayer = lazy(() => import('./FullScreenPlayer').then((m) => ({ default: m.FullScreenPlayer })));
@@ -126,6 +126,11 @@ export function AppShell() {
     window.addEventListener('aura-desktop-event', onDesktopEvent);
     return () => window.removeEventListener('aura-desktop-event', onDesktopEvent);
   }, [navigate]);
+  // Pre-warm InnerTube & BotGuard shortly after mount so the first play doesn't cold-start.
+  useEffect(() => {
+    const timer = setTimeout(() => void warmPlayer().catch(() => {}), 1500);
+    return () => clearTimeout(timer);
+  }, []);
   // Plays into the account's YouTube Music history (Settings › Share Listening Activity).
   useEffect(() => startHistoryReporting(), []);
   // Connect: this browser among the person's own devices (Settings › Your devices).

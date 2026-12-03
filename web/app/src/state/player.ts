@@ -126,6 +126,12 @@ export function getAudio(): HTMLAudioElement | null {
   return decks?.[active]?.audio ?? null;
 }
 
+/** Pre-warms InnerTube and BotGuard in the background so the first play starts faster. */
+export async function warmPlayer(): Promise<void> {
+  const [first] = await getDecks();
+  await first?.engine.warm();
+}
+
 function getDecks(): Promise<Deck[]> {
   decksPromise ??= (async () => {
     // Shaka, YouTube.js and googlevideo are the heavy part of the app; they

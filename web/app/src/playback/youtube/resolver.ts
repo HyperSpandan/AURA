@@ -117,12 +117,42 @@ export function excludeClient(videoId: string, client: PlayerClientName, why: st
 /** Debug override (Debug page): localStorage "aura:debug:clients" = "YTMUSIC,WEB". */
 export const DEBUG_CLIENTS_KEY = 'aura:debug:clients';
 
+const GLOBAL_DEMOTE_MS = 15 * 60_000;
+const globalDemoted = new Map<PlayerClientName, number>();
+let lastWorkingAnon: PlayerClientName | null = null;
+let lastWorkingSigned: PlayerClientName | null = null;
+
+function demoteGlobalClient(client: PlayerClientName) {
+  globalDemoted.set(client, Date.now() + GLOBAL_DEMOTE_MS);
+}
+
+function noteWorkingClient(client: PlayerClientName, signed: boolean) {
+  globalDemoted.delete(client);
+  if (signed) lastWorkingSigned = client;
+  else lastWorkingAnon = client;
+}
+
+function rankClients(base: readonly PlayerClientName[], preferred: PlayerClientName | null): PlayerClientName[] {
+  const now = Date.now();
+  const active: PlayerClientName[] = [];
+  const demoted: PlayerClientName[] = [];
+  for (const c of base) {
+    const until = globalDemoted.get(c);
+    if (until !== undefined && until > now) demoted.push(c);
+    else active.push(c);
+  }
+  if (preferred && active.includes(preferred)) {
+    return [preferred, ...active.filter((c) => c !== preferred), ...demoted];
+  }
+  return [...active, ...demoted];
+}
+
 function clientOrder(): readonly PlayerClientName[] {
   const forced = localStorage.getItem(DEBUG_CLIENTS_KEY)
     ?.split(',')
     .map((c) => c.trim())
     .filter((c): c is PlayerClientName => (CLIENT_ORDER as readonly string[]).includes(c));
-  return forced?.length ? forced : CLIENT_ORDER;
+  return forced?.length ? forced : rankClients(CLIENT_ORDER, lastWorkingAnon);
 }
 
 /**
@@ -136,7 +166,8 @@ const SIGNED_ORDER: readonly PlayerClientName[] = ['YTMUSIC', 'WEB', 'VISIONOS']
 export function clientsFor(videoId: string, signed = false): PlayerClientName[] {
   const entries = excluded.get(keyOf(videoId, signed));
   const now = Date.now();
-  return (signed ? SIGNED_ORDER : clientOrder()).filter((client) => {
+  const base = signed ? rankClients(SIGNED_ORDER, lastWorkingSigned) : clientOrder();
+  return base.filter((client) => {
     const until = entries?.get(client);
     return until === undefined || until <= now;
   });
@@ -146,6 +177,9 @@ export function clientsFor(videoId: string, signed = false): PlayerClientName[] 
 export function onSessionChanged() {
   unplayable.clear();
   excluded.clear();
+  globalDemoted.clear();
+  lastWorkingAnon = null;
+  lastWorkingSigned = null;
 }
 
 // ---- The player request ------------------------------------------------------
@@ -231,8 +265,12 @@ export async function resolvePlayer(
       const streaming = info.streaming_data;
       const playable = !!streaming?.server_abr_streaming_url || !!streaming?.adaptive_formats.some((f) => f.has_audio && !f.has_video);
       if (status === 'OK' && playable) {
+        noteWorkingClient(client, signed);
         trackLog.d(`${client}${signed ? ' (signed in)' : ''} answered OK in ${ms}ms`, videoId);
         return { videoId, client, info, yt, signed };
+      }
+      if (status === 'LOGIN_REQUIRED') {
+        demoteGlobalClient(client);
       }
       const reason = info.playability_status?.reason ?? (status === 'OK' ? 'no audio stream in the response' : status ?? 'no status');
       lastReason = reason;
