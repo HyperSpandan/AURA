@@ -97,25 +97,6 @@ function usePageScroll() {
 }
 
 /** Marks the top-edge glass while the page is scrolled down, without re-rendering anything. */
-function useScrollEdge() {
-  const edge = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (isTauriDesktop()) return;
-    const page = document.getElementById('scrollable-page');
-    if (!page) return;
-    let frame = 0;
-    const mark = () => {
-      frame = 0;
-      if (edge.current) edge.current.dataset.shown = String(page.scrollTop > 8);
-    };
-    const onScroll = () => { if (!frame) frame = requestAnimationFrame(mark); };
-    mark();
-    page.addEventListener('scroll', onScroll, { passive: true });
-    return () => { page.removeEventListener('scroll', onScroll); cancelAnimationFrame(frame); };
-  }, []);
-  return edge;
-}
-
 /**
  * The app frame (report §1): glass sidebar, the scrolling page, the floating
  * player pill, the side panel, and the bottom band when there is one.
@@ -145,7 +126,6 @@ export function AppShell() {
     window.addEventListener('aura-desktop-event', onDesktopEvent);
     return () => window.removeEventListener('aura-desktop-event', onDesktopEvent);
   }, [navigate]);
-  const edge = useScrollEdge();
   // Plays into the account's YouTube Music history (Settings › Share Listening Activity).
   useEffect(() => startHistoryReporting(), []);
   // Connect: this browser among the person's own devices (Settings › Your devices).
@@ -260,8 +240,6 @@ export function AppShell() {
             </div>
           </div>
         </main>
-        {/* Frosted glass that gathers along the page's top edge once it scrolls under it (DesktopTopBar handles blur in Tauri). */}
-        {!isTauriDesktop() && <div ref={edge} className="ot-scroll-edge" aria-hidden="true" />}
         <PlayerBar />
         <MobileDock />
         <SidePanel />

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'aura-web-v17';
+const CACHE_NAME = 'aura-web-v18';
 const PRECACHE_URLS = [
   './',
   './index.html',
