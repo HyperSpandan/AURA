@@ -38,7 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.event.inputs.tag }}
+          ref: ${{ github.event.workflow_run.head_sha || github.event.inputs.ref || 'main' }}
           fetch-depth: 0
       - id: find
         env:
@@ -57,7 +57,7 @@ jobs:
           fi
           git fetch --tags --force --quiet
           if [ -n "${{ github.event.inputs.ref }}" ]; then
-            ref="$(git rev-parse "${{ github.event.inputs.ref }}")"
+            ref="$(git rev-parse HEAD)"
           else
             ref="$(git rev-list -n 1 "$tag")"
           fi
