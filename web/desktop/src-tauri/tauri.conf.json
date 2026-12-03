@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm --prefix ../app run dev",
     "devUrl": "http://localhost:5173/AURA/player/",
-    "beforeBuildCommand": "AURA_WEB_BASE=/ npm --prefix ../app run build",
+    "beforeBuildCommand": "npm --prefix ../app run build",
     "frontendDist": "../../app/dist"
   },
   "app": {

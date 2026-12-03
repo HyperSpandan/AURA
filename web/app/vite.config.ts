@@ -15,7 +15,7 @@ function devExtensionId(): string {
 }
 
 export default defineConfig({
-  base: process.env.AURA_WEB_BASE || '/AURA/player/',
+  base: process.env.AURA_WEB_BASE || (process.env.TAURI_ENV_PLATFORM ? '/' : '/AURA/player/'),
   plugins: [react(), tailwindcss()],
   define: {
     DEV_EXTENSION_ID: JSON.stringify(devExtensionId()),
