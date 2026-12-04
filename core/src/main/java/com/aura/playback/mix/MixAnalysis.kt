@@ -631,6 +631,32 @@ fun bassCuts(p: Float, swapAt: Float = 0.5f, width: Float = 0.25f): Pair<Float, 
 }
 
 /**
+ * Summed-amplitude headroom trim during an overlap. Equal-power gains reach
+ * 1.41 at the midpoint, which can push two loud masters into clipping; capping
+ * the sum at 1.2 (or 1.4 when bass-swapped) keeps the blend clean and punchy.
+ */
+fun blendHeadroom(outgoing: Float, incoming: Float, bassSwap: Boolean = false): Float {
+    val sum = outgoing.coerceAtLeast(0f) + incoming.coerceAtLeast(0f)
+    val cap = if (bassSwap) 1.4f else 1.2f
+    return if (sum > cap) cap / sum else 1f
+}
+
+/**
+ * Gentle treble tame (`highCutHz`) for each deck during a blend, so two bright
+ * tracks' hi-hats and sibilance don't clash. `0f` means wide open.
+ */
+fun trebleCuts(p: Float, swapAt: Float = 0.5f, width: Float = 0.5f): Pair<Float, Float> {
+    val q = p.coerceIn(0f, 1f)
+    val w = smoothstep((swapAt - width / 2).coerceIn(0f, 0.9f), (swapAt + width / 2).coerceIn(0.1f, 1f), q)
+    val outCut = if (w <= 0.02f) 0f else TREBLE_OPEN_HZ - (TREBLE_OPEN_HZ - TREBLE_TAME_HZ) * w
+    val inCut = if (w >= 0.98f) 0f else TREBLE_TAME_HZ + (TREBLE_OPEN_HZ - TREBLE_TAME_HZ) * w
+    return outCut to inCut
+}
+
+private const val TREBLE_OPEN_HZ = 20_000f
+private const val TREBLE_TAME_HZ = 3_800f
+
+/**
  * Gain trims that level two songs [levelDb] apart through a blend, as factors for
  * the outgoing and incoming songs at [p]. Only ever down: a louder incoming song
  * comes in at the outgoing one's level and rises to its own by the end; a louder

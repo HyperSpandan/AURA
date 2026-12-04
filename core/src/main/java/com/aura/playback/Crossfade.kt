@@ -15,7 +15,9 @@ import com.aura.playback.mix.MixPlan
 import com.aura.playback.mix.automixPlan
 import com.aura.playback.mix.bassCuts
 import com.aura.playback.mix.blendGains
+import com.aura.playback.mix.blendHeadroom
 import com.aura.playback.mix.crossfadePlan
+import com.aura.playback.mix.trebleCuts
 import com.aura.playback.mix.levelTrims
 import com.aura.playback.mix.stepCorrection
 import kotlin.math.abs
@@ -53,6 +55,8 @@ internal class Crossfade(
     private val analyzer: MixAnalyzer,
     /** The main player's bass cut, for the bass swap. */
     private val mainLowCut: (Float) -> Unit,
+    /** The main player's treble tame, for overlapping highs. */
+    private val mainHighCut: (Float) -> Unit = {},
     /** True while something else (a quality swap) is moving the main player. */
     private val busy: () -> Boolean,
     /** How long the main player's sound has been silent, as it's decoded (see DspAudioProcessor.meter). */
@@ -69,7 +73,13 @@ internal class Crossfade(
      * loudness gain of the song it has loaded, the same the main player will give
      * that song, so nothing jumps when the main player takes it over.
      */
-    class Tail(val player: ExoPlayer, val lowCut: (Float) -> Unit, val level: () -> Unit = {}, val release: () -> Unit)
+    class Tail(
+        val player: ExoPlayer,
+        val lowCut: (Float) -> Unit,
+        val highCut: (Float) -> Unit = {},
+        val level: () -> Unit = {},
+        val release: () -> Unit,
+    )
 
     /** Where a transition is: the next song loading, the two blending, or the main player taking it over. */
     private enum class Phase { IDLE, LOADING, BLENDING, HANDOVER }
@@ -405,21 +415,29 @@ internal class Crossfade(
                         com.aura.playback.mix.bufferingGains(main.isPlaying, tp.isPlaying)?.let { (out, into) -> setLevels(out, into) }
                         mainLowCut(0f)
                         t.lowCut(0f)
+                        mainHighCut(0f)
+                        t.highCut(0f)
                     }) { q ->
                     MixState.progress(q * 0.92f)
                     val (out, inc) = blendGains(q, p.outFades && !urgent, p.inEases && !urgent)
                     val (outTrim, inTrim) = if (matchLevels) levelTrims(p.levelDb, q) else 1f to 1f
-                    setLevels(out * outTrim, inc * inTrim)
+                    val headroom = blendHeadroom(out * outTrim, inc * inTrim, p.bassSwap)
+                    setLevels(out * outTrim * headroom, inc * inTrim * headroom)
                     if (p.bassSwap) {
                         val (outCut, inCut) = bassCuts(q, p.swapAt, p.swapWidth)
                         mainLowCut(outCut)
                         t.lowCut(inCut)
+                        val (outHi, inHi) = trebleCuts(q, p.swapAt)
+                        mainHighCut(outHi)
+                        t.highCut(inHi)
                     }
                 }
                 main.volume = 0f
                 tp.volume = 1f
                 mainLowCut(0f)
                 t.lowCut(0f)
+                mainHighCut(0f)
+                t.highCut(0f)
                 // 4. Back to its own tempo.
                 if (inSpeed != baseSpeed) easeSpeed(tp, baseSpeed)
                 // 5. The main player takes the next song over.
@@ -440,6 +458,7 @@ internal class Crossfade(
                 // However it ended, the main player is left at full level. A bail has taken the second player already.
                 if (tail === t) {
                     mainLowCut(0f)
+                    mainHighCut(0f)
                     main.volume = 1f
                     releaseTail()
                     // The next song never came in, and the playing one still has time: another go.

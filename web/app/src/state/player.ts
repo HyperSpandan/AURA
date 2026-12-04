@@ -733,9 +733,13 @@ function maybeCrossfade() {
       const step = () => {
         if (!fade || fade.token !== token) return;
         const t = Math.min(1, (performance.now() - started) / length);
-        // Equal-power: the sum stays level through the middle.
-        from.gain = Math.cos((t * Math.PI) / 2);
-        to.gain = Math.sin((t * Math.PI) / 2);
+        // Equal-power with summed-amplitude headroom cap (1.2) so overlapping masters don't clip.
+        const out = Math.cos((t * Math.PI) / 2);
+        const inc = Math.sin((t * Math.PI) / 2);
+        const sum = out + inc;
+        const trim = sum > 1.2 ? 1.2 / sum : 1;
+        from.gain = out * trim;
+        to.gain = inc * trim;
         applyVolumes();
         if (t < 1 && !from.audio.ended) fade.frame = window.setTimeout(step, FADE_STEP_MS);
         else {

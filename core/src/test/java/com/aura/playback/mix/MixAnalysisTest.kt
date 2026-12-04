@@ -208,6 +208,11 @@ class MixAnalysisTest {
         assertTrue(bassCuts(0f).second > 100f)
         assertTrue(bassCuts(1f).first > 100f)
         assertEquals(0f, bassCuts(1f).second, 0f)
+        assertTrue(blendHeadroom(0.707f, 0.707f, bassSwap = false) < 1f)
+        assertTrue(blendHeadroom(0.707f, 0.707f, bassSwap = true) >= 0.98f)
+        assertEquals(0f, trebleCuts(0f).first, 0f)
+        assertTrue(trebleCuts(0f).second in 3000f..5000f)
+        assertEquals(0f, trebleCuts(1f).second, 0f)
     }
 
     @Test

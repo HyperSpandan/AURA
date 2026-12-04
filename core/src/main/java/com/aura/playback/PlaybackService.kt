@@ -400,6 +400,7 @@ class PlaybackService : MediaLibraryService() {
                     )
                     .build()
                 tailDsp.lowCutHz = 0f
+                tailDsp.highCutHz = 0f
                 // Its own audio session, with the loudness gain of the song it carries in: the
                 // same gain the main player gives that song, so the level holds at the hand-over.
                 val session = androidx.media3.common.util.Util.generateAudioSessionIdV21(context)
@@ -422,9 +423,11 @@ class PlaybackService : MediaLibraryService() {
                         .putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
                         .putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC),
                 )
-                Crossfade.Tail(tail, lowCut = { tailDsp.lowCutHz = it }, level = level) {
+                Crossfade.Tail(tail, lowCut = { tailDsp.lowCutHz = it }, highCut = { tailDsp.highCutHz = it }, level = level) {
                     tail.release()
                     tailDsp.lowCutHz = 0f
+                    tailDsp.highCutHz = 0f
+                tailDsp.highCutHz = 0f
                     runCatching { enhancer?.release() }
                     if (effects) sendBroadcast(
                         Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION)
@@ -453,6 +456,7 @@ class PlaybackService : MediaLibraryService() {
                 }
             },
             mainLowCut = { dsp.lowCutHz = it },
+            mainHighCut = { dsp.highCutHz = it },
             // Only a swap under way holds a mix back; a search for a better stream doesn't.
             busy = { swapRamping || swappingTo != null },
             silentMs = { dsp.meterRate.takeIf { it > 0 }?.let { rate -> dsp.silentFrames * 1000 / rate } ?: 0L },
