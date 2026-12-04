@@ -48,8 +48,28 @@ async function orEnd<T>(nextPage: () => Promise<Paged<T>>, empty: T): Promise<Pa
   try {
     return await nextPage();
   } catch (error) {
-    if (/did not have any content|no continuation/i.test(String(error))) return { data: empty, next: null };
+    if (/did not have any content|no continuation|Expected node of any type/i.test(String(error))) {
+      return { data: empty, next: null };
+    }
     throw error;
+  }
+}
+
+function stripUnsupportedHomeShelves(node: unknown): void {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (let i = node.length - 1; i >= 0; i--) {
+      const item = node[i];
+      if (item && typeof item === 'object' && ('musicGridCarouselShelfViewModel' in item || 'musicGridCarouselShelfRenderer' in item)) {
+        node.splice(i, 1);
+      } else {
+        stripUnsupportedHomeShelves(item);
+      }
+    }
+    return;
+  }
+  for (const val of Object.values(node as Record<string, unknown>)) {
+    stripUnsupportedHomeShelves(val);
   }
 }
 
@@ -62,7 +82,15 @@ function homePage(feed: YTMusic.HomeFeed): Paged<Shelf[]> {
 
 export async function fetchHome(): Promise<Paged<Shelf[]>> {
   const yt = await getMusicClient();
-  return homePage(await yt.music.getHomeFeed());
+  try {
+    return homePage(await yt.music.getHomeFeed());
+  } catch (error) {
+    if (!/Expected node of any type/i.test(String(error))) throw error;
+    const { YTMusic: YTMusicMod } = await import('youtubei.js/web');
+    const response = await yt.actions.execute('/browse', { browseId: 'FEmusic_home', client: 'YTMUSIC' });
+    stripUnsupportedHomeShelves(response.data);
+    return homePage(new YTMusicMod.HomeFeed(response, yt.actions));
+  }
 }
 
 /** The New page: YouTube Music's Explore, minus its podcast and mood carousels (mappers drop those). */
