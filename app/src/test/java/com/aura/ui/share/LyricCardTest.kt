@@ -30,11 +30,13 @@ class LyricCardTest {
 
     @Test fun drawsAllThemes() {
         val lines = listOf("I've been running through the night", "chasing every light I see")
-        for (theme in LyricCardTheme.entries) {
-            val card = LyricCard.draw(coverArt(), lines, "Blinding Lights", "The Weeknd", story = false, theme = theme, centered = theme == LyricCardTheme.SERIF)
-            assertEquals(LyricCard.WIDTH, card.width)
-            assertEquals(LyricCard.HEIGHT, card.height)
-            File("build/screenshots/share/lyrics-theme-${theme.name.lowercase()}.png").apply { parentFile!!.mkdirs() }.outputStream().use { card.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        for (style in LyricCardStyle.entries) {
+            for (theme in LyricCardTheme.entries) {
+                val card = LyricCard.draw(coverArt(), lines, "Blinding Lights", "The Weeknd", story = false, theme = theme, centered = theme == LyricCardTheme.SERIF, style = style)
+                assertEquals(LyricCard.WIDTH, card.width)
+                assertEquals(LyricCard.HEIGHT, card.height)
+                File("build/screenshots/share/lyrics-${style.name.lowercase()}-${theme.name.lowercase()}.png").apply { parentFile!!.mkdirs() }.outputStream().use { card.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
         }
     }
 }

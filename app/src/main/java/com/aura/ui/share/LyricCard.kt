@@ -75,12 +75,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Visual styles users can pick for shared lyric cards. */
+/** Layout structure for shared lyric cards; each style can be paired with any [LyricCardTheme]. */
+enum class LyricCardStyle(val label: String) {
+    AURA("AURA"),
+    CLASSIC("Classic"),
+    POSTER("Poster"),
+}
+
+/** Visual color/surface themes users can pick inside any [LyricCardStyle]. */
 enum class LyricCardTheme(val label: String, val swatchColor: Int) {
     COVER("Cover", 0xFF5A4870.toInt()),
-    CLASSIC("Classic", 0xFF102A26.toInt()),
     BACKDROP("Backdrop", 0xFF121215.toInt()),
-    POSTER("Poster", 0xFF183632.toInt()),
     GLASS("Glass", 0xFF3A4454.toInt()),
     MIDNIGHT("Midnight", 0xFF0C0C10.toInt()),
     LIGHT("Light", 0xFFF4F1EA.toInt()),
@@ -110,6 +115,7 @@ object LyricCard {
         story: Boolean = false,
         theme: LyricCardTheme = LyricCardTheme.COVER,
         centered: Boolean = false,
+        style: LyricCardStyle = LyricCardStyle.AURA,
     ): Bitmap {
         val w = WIDTH.toFloat()
         val h = height(story).toFloat()
@@ -120,12 +126,12 @@ object LyricCard {
         val square = cover?.let(ShareCard::centerSquare)
         val tone = square?.let(::averageColour) ?: Color.rgb(70, 60, 90)
 
-        if (theme == LyricCardTheme.CLASSIC || theme == LyricCardTheme.BACKDROP || theme == LyricCardTheme.POSTER) {
-            drawHeaderLayout(c, w, h, square, tone, lines, title, artist, story, theme, centered, paint, image)
+        drawBackground(c, w, h, square, tone, theme, style, paint, image)
+
+        if (style != LyricCardStyle.AURA) {
+            drawHeaderLayout(c, w, h, square, lines, title, artist, story, style, theme, centered, paint, image)
             return out
         }
-
-        drawBackground(c, w, h, square, tone, theme, paint, image)
 
         val isLight = theme == LyricCardTheme.LIGHT
         val margin = if (theme == LyricCardTheme.GLASS) w * 0.095f else w * 0.075f
@@ -208,15 +214,38 @@ object LyricCard {
         square: Bitmap?,
         tone: Int,
         theme: LyricCardTheme,
+        style: LyricCardStyle,
         paint: Paint,
         image: Paint,
     ) {
         when (theme) {
             LyricCardTheme.COVER -> {
-                paint.shader = LinearGradient(0f, 0f, 0f, h, intArrayOf(shade(tone, 0.55f), shade(tone, 0.28f), Color.rgb(14, 12, 14)), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
+                if (style == LyricCardStyle.AURA) {
+                    paint.shader = LinearGradient(0f, 0f, 0f, h, intArrayOf(shade(tone, 0.55f), shade(tone, 0.28f), Color.rgb(14, 12, 14)), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
+                    c.drawRect(0f, 0f, w, h, paint)
+                    paint.shader = RadialGradient(w * 0.15f, 0f, w * 0.9f, Color.argb(70, Color.red(tone), Color.green(tone), Color.blue(tone)), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+                    c.drawRect(0f, 0f, w, h, paint)
+                } else {
+                    paint.color = deepCoverTone(tone)
+                    c.drawRect(0f, 0f, w, h, paint)
+                }
+            }
+            LyricCardTheme.BACKDROP -> {
+                paint.color = Color.rgb(7, 7, 9)
                 c.drawRect(0f, 0f, w, h, paint)
-                paint.shader = RadialGradient(w * 0.15f, 0f, w * 0.9f, Color.argb(70, Color.red(tone), Color.green(tone), Color.blue(tone)), Color.TRANSPARENT, Shader.TileMode.CLAMP)
-                c.drawRect(0f, 0f, w, h, paint)
+                if (square != null) {
+                    val markSize = w * 0.96f
+                    val centerY = if (style == LyricCardStyle.POSTER) h * 0.68f else h * 0.54f
+                    val markRect = RectF((w - markSize) / 2f, centerY - markSize / 2f, (w + markSize) / 2f, centerY + markSize / 2f)
+                    image.alpha = 62
+                    c.drawBitmap(square, null, markRect, image)
+                    image.alpha = 255
+                    paint.shader = RadialGradient(
+                        w / 2f, centerY, markSize * 0.62f,
+                        Color.TRANSPARENT, Color.argb(215, 7, 7, 9), Shader.TileMode.CLAMP,
+                    )
+                    c.drawRect(0f, 0f, w, h, paint)
+                }
             }
             LyricCardTheme.GLASS -> {
                 if (square != null) {
@@ -278,30 +307,30 @@ object LyricCard {
         paint.shader = null
     }
 
-    /** Header-first card layouts: Classic, Backdrop (watermark), and Poster (large cover). */
+    /** Header-first card layouts: Classic (top mini header) and Poster (large top cover). */
     private fun drawHeaderLayout(
         c: Canvas,
         w: Float,
         h: Float,
         square: Bitmap?,
-        tone: Int,
         lines: List<String>,
         title: String,
         artist: String,
         story: Boolean,
+        style: LyricCardStyle,
         theme: LyricCardTheme,
         centered: Boolean,
         paint: Paint,
         image: Paint,
     ) {
-        val isBackdrop = theme == LyricCardTheme.BACKDROP
-        val isPoster = theme == LyricCardTheme.POSTER
-        paint.color = if (isBackdrop) Color.rgb(7, 7, 9) else deepCoverTone(tone)
-        c.drawRect(0f, 0f, w, h, paint)
-
-        val margin = w * 0.068f
-        val ink = Color.WHITE
-        val soft = Color.argb(195, 255, 255, 255)
+        val isPoster = style == LyricCardStyle.POSTER
+        val isLight = theme == LyricCardTheme.LIGHT
+        val margin = if (theme == LyricCardTheme.GLASS) w * 0.088f else w * 0.068f
+        val ink = if (isLight) Color.rgb(22, 22, 26) else Color.WHITE
+        val soft = if (isLight) Color.argb(165, 22, 22, 26) else Color.argb(195, 255, 255, 255)
+        val brandTint = if (isLight) Color.argb(220, 22, 22, 26) else Color.argb(235, 255, 255, 255)
+        val dividerColor = if (isLight) Color.argb(42, 22, 22, 26) else Color.argb(46, 255, 255, 255)
+        val textFace = if (theme == LyricCardTheme.SERIF) Typeface.create(Typeface.SERIF, Typeface.BOLD) else Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         val dividerY: Float
 
         if (isPoster) {
@@ -314,10 +343,10 @@ object LyricCard {
                 c.drawBitmap(square, null, coverRect, image)
                 c.restore()
             } else {
-                paint.color = Color.argb(35, 255, 255, 255)
+                paint.color = if (isLight) Color.argb(25, 0, 0, 0) else Color.argb(35, 255, 255, 255)
                 c.drawRoundRect(coverRect, coverSize * 0.06f, coverSize * 0.06f, paint)
             }
-            val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; textSize = w * 0.044f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+            val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; textSize = w * 0.044f; typeface = textFace }
             val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = soft; textSize = w * 0.035f }
             val textMax = w - margin * 2f
             val titleText = TextUtils.ellipsize(title, titlePaint, textMax, TextUtils.TruncateAt.END).toString()
@@ -341,10 +370,10 @@ object LyricCard {
                 c.drawBitmap(square, null, thumbRect, image)
                 c.restore()
             } else {
-                paint.color = Color.argb(35, 255, 255, 255)
+                paint.color = if (isLight) Color.argb(25, 0, 0, 0) else Color.argb(35, 255, 255, 255)
                 c.drawRoundRect(thumbRect, thumb * 0.14f, thumb * 0.14f, paint)
             }
-            val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; textSize = w * 0.041f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+            val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; textSize = w * 0.041f; typeface = textFace }
             val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = soft; textSize = w * 0.035f }
             val textX = thumbRect.right + w * 0.035f
             val textMax = w - textX - margin
@@ -354,34 +383,17 @@ object LyricCard {
         }
 
         // Hairline divider separating song header from lyrics.
-        paint.color = Color.argb(46, 255, 255, 255)
+        paint.color = dividerColor
         paint.strokeWidth = 2f
         c.drawLine(margin, dividerY, w - margin, dividerY, paint)
 
         // Brand mark at bottom-left.
         val brandH = w * 0.044f
         val brandY = h - margin - brandH / 2f
-        ShareCard.drawBrand(c, margin + ShareCard.brandWidth(brandH), brandY, brandH, Color.argb(235, 255, 255, 255))
+        ShareCard.drawBrand(c, margin + ShareCard.brandWidth(brandH), brandY, brandH, brandTint)
 
         val area = RectF(margin, dividerY + h * 0.035f, w - margin, brandY - brandH - h * 0.035f)
-
-        // Optional watermark behind lyrics on the Backdrop theme.
-        if (isBackdrop && square != null) {
-            val markSize = w * 0.96f
-            val markTop = area.centerY() - markSize / 2f
-            val markRect = RectF((w - markSize) / 2f, markTop, (w + markSize) / 2f, markTop + markSize)
-            image.alpha = 62
-            c.drawBitmap(square, null, markRect, image)
-            image.alpha = 255
-            paint.shader = RadialGradient(
-                area.centerX(), area.centerY(), markSize * 0.62f,
-                Color.TRANSPARENT, Color.argb(215, 7, 7, 9), Shader.TileMode.CLAMP,
-            )
-            c.drawRect(0f, dividerY + 2f, w, h, paint)
-            paint.shader = null
-        }
-
-        val linePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+        val linePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; typeface = textFace }
         val alignment = if (centered) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL
         var size = if (isPoster) w * 0.064f else w * 0.074f
         var layouts: List<StaticLayout>
@@ -467,6 +479,7 @@ fun LyricCardSheet(song: Song, lines: List<String>, startAt: Int, onDismiss: () 
         }
     }
     var story by remember { mutableStateOf(false) }
+    var style by remember { mutableStateOf(LyricCardStyle.AURA) }
     var theme by remember { mutableStateOf(LyricCardTheme.COVER) }
     var centered by remember { mutableStateOf(false) }
     // This song's cover, and whether looking for it is over; the card waits
@@ -481,15 +494,15 @@ fun LyricCardSheet(song: Song, lines: List<String>, startAt: Int, onDismiss: () 
         coverDone = true
     }
     val chosen = picked.sorted().map { lines[it] }
-    LaunchedEffect(chosen, story, theme, centered, cover, coverDone) {
+    LaunchedEffect(chosen, story, style, theme, centered, cover, coverDone) {
         preview = if (chosen.isEmpty() || !coverDone) null else withContext(Dispatchers.Default) {
-            LyricCard.draw(cover, chosen, song.title, song.artist, story, theme, centered)
+            LyricCard.draw(cover, chosen, song.title, song.artist, story, theme, centered, style)
         }
     }
     val list = rememberLazyListState()
     // Open on the line being sung, a little way down so the lines before it show too.
     LaunchedEffect(Unit) { if (pickable && startAt > 0) list.scrollToItem((startAt - 2).coerceAtLeast(0)) }
-    val fileName = "AURA-lyrics-${song.videoId}-${theme.name.lowercase()}${if (story) "-story" else ""}.png"
+    val fileName = "AURA-lyrics-${song.videoId}-${style.name.lowercase()}-${theme.name.lowercase()}${if (story) "-story" else ""}.png"
     FloatingCard(
         onDismiss = onDismiss,
         title = "Share lyrics",
@@ -540,6 +553,46 @@ fun LyricCardSheet(song: Song, lines: List<String>, startAt: Int, onDismiss: () 
             } else {
                 Box(frame.background(MaterialTheme.colorScheme.surfaceContainerHighest), contentAlignment = Alignment.Center) {
                     Icon(Icons.Rounded.FormatQuote, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (item in LyricCardStyle.entries) {
+                val selected = item == style
+                val chipBg by animateColorAsState(
+                    if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    label = "styleChip",
+                )
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(chipBg)
+                        .border(
+                            BorderStroke(
+                                1.dp,
+                                if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            ),
+                            RoundedCornerShape(14.dp),
+                        )
+                        .clickable {
+                            haptics.tick()
+                            style = item
+                        }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        item.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
