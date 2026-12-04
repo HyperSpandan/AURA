@@ -543,11 +543,14 @@ fun LyricCardSheet(song: Song, lines: List<String>, startAt: Int, onDismiss: () 
             )
         },
     ) {
-        // The card as it will look.
+        // The card as it will look; constrain height so Story (9:16) doesn't squish the controls below.
         val ratio by animateFloatAsState(LyricCard.WIDTH / LyricCard.height(story).toFloat(), label = "cardRatio")
-        Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
             val p = preview
-            val frame = Modifier.width(if (pickable) 150.dp else 200.dp).aspectRatio(ratio).clip(RoundedCornerShape(18.dp))
+            val frame = Modifier
+                .height(if (pickable) 185.dp else 245.dp)
+                .aspectRatio(ratio, matchHeightConstraintsFirst = true)
+                .clip(RoundedCornerShape(18.dp))
             if (p != null) {
                 Image(p.asImageBitmap(), "Lyric card", frame, contentScale = androidx.compose.ui.layout.ContentScale.Crop)
             } else {
@@ -644,18 +647,68 @@ fun LyricCardSheet(song: Song, lines: List<String>, startAt: Int, onDismiss: () 
             }
         }
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SheetButton(
-                if (story) "Card (4:5)" else "Story (9:16)",
-                icon = if (story) Icons.AutoMirrored.Rounded.Article else Icons.Rounded.Smartphone,
+            @Composable
+            fun OptionPill(
+                label: String,
+                icon: androidx.compose.ui.graphics.vector.ImageVector,
+                active: Boolean,
+                modifier: Modifier = Modifier,
+                onClick: () -> Unit,
+            ) {
+                val bg by animateColorAsState(
+                    if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    label = "optionPill",
+                )
+                Row(
+                    modifier
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(bg)
+                        .border(
+                            BorderStroke(
+                                1.dp,
+                                if (active) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            ),
+                            RoundedCornerShape(14.dp),
+                        )
+                        .clickable(onClick = onClick)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        icon,
+                        null,
+                        Modifier.size(16.dp),
+                        tint = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        label,
+                        maxLines = 1,
+                        softWrap = false,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            OptionPill(
+                if (story) "Story (9:16)" else "Card (4:5)",
+                icon = if (story) Icons.Rounded.Smartphone else Icons.AutoMirrored.Rounded.Article,
+                active = story,
                 modifier = Modifier.weight(1f),
                 onClick = { haptics.tick(); story = !story },
             )
-            SheetButton(
-                if (centered) "Left align" else "Center align",
-                icon = if (centered) Icons.AutoMirrored.Rounded.FormatAlignLeft else Icons.Rounded.FormatAlignCenter,
+            OptionPill(
+                if (centered) "Center" else "Left",
+                icon = if (centered) Icons.Rounded.FormatAlignCenter else Icons.AutoMirrored.Rounded.FormatAlignLeft,
+                active = centered,
                 modifier = Modifier.weight(1f),
                 onClick = { haptics.tick(); centered = !centered },
             )
