@@ -78,6 +78,9 @@ import kotlinx.coroutines.withContext
 /** Visual styles users can pick for shared lyric cards. */
 enum class LyricCardTheme(val label: String, val swatchColor: Int) {
     COVER("Cover", 0xFF5A4870.toInt()),
+    CLASSIC("Classic", 0xFF102A26.toInt()),
+    BACKDROP("Backdrop", 0xFF121215.toInt()),
+    POSTER("Poster", 0xFF183632.toInt()),
     GLASS("Glass", 0xFF3A4454.toInt()),
     MIDNIGHT("Midnight", 0xFF0C0C10.toInt()),
     LIGHT("Light", 0xFFF4F1EA.toInt()),
@@ -116,6 +119,11 @@ object LyricCard {
         val image = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val square = cover?.let(ShareCard::centerSquare)
         val tone = square?.let(::averageColour) ?: Color.rgb(70, 60, 90)
+
+        if (theme == LyricCardTheme.CLASSIC || theme == LyricCardTheme.BACKDROP || theme == LyricCardTheme.POSTER) {
+            drawHeaderLayout(c, w, h, square, tone, lines, title, artist, story, theme, centered, paint, image)
+            return out
+        }
 
         drawBackground(c, w, h, square, tone, theme, paint, image)
 
@@ -265,8 +273,149 @@ object LyricCard {
                 paint.shader = RadialGradient(w * 0.15f, h * 0.12f, w * 0.85f, Color.argb(46, Color.red(tone), Color.green(tone), Color.blue(tone)), Color.TRANSPARENT, Shader.TileMode.CLAMP)
                 c.drawRect(0f, 0f, w, h, paint)
             }
+            else -> Unit
         }
         paint.shader = null
+    }
+
+    /** Header-first card layouts: Classic, Backdrop (watermark), and Poster (large cover). */
+    private fun drawHeaderLayout(
+        c: Canvas,
+        w: Float,
+        h: Float,
+        square: Bitmap?,
+        tone: Int,
+        lines: List<String>,
+        title: String,
+        artist: String,
+        story: Boolean,
+        theme: LyricCardTheme,
+        centered: Boolean,
+        paint: Paint,
+        image: Paint,
+    ) {
+        val isBackdrop = theme == LyricCardTheme.BACKDROP
+        val isPoster = theme == LyricCardTheme.POSTER
+        paint.color = if (isBackdrop) Color.rgb(7, 7, 9) else deepCoverTone(tone)
+        c.drawRect(0f, 0f, w, h, paint)
+
+        val margin = w * 0.068f
+        val ink = Color.WHITE
+        val soft = Color.argb(195, 255, 255, 255)
+        val dividerY: Float
+
+        if (isPoster) {
+            val coverSize = if (story) w * 0.56f else w * 0.48f
+            val coverLeft = if (centered) (w - coverSize) / 2f else margin
+            val coverRect = RectF(coverLeft, margin, coverLeft + coverSize, margin + coverSize)
+            if (square != null) {
+                c.save()
+                c.clipPath(Path().apply { addRoundRect(coverRect, coverSize * 0.06f, coverSize * 0.06f, Path.Direction.CW) })
+                c.drawBitmap(square, null, coverRect, image)
+                c.restore()
+            } else {
+                paint.color = Color.argb(35, 255, 255, 255)
+                c.drawRoundRect(coverRect, coverSize * 0.06f, coverSize * 0.06f, paint)
+            }
+            val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; textSize = w * 0.044f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+            val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = soft; textSize = w * 0.035f }
+            val textMax = w - margin * 2f
+            val titleText = TextUtils.ellipsize(title, titlePaint, textMax, TextUtils.TruncateAt.END).toString()
+            val artistText = TextUtils.ellipsize(artist, artistPaint, textMax, TextUtils.TruncateAt.END).toString()
+            val titleY = coverRect.bottom + w * 0.062f
+            val artistY = titleY + w * 0.048f
+            if (centered) {
+                c.drawText(titleText, (w - titlePaint.measureText(titleText)) / 2f, titleY, titlePaint)
+                c.drawText(artistText, (w - artistPaint.measureText(artistText)) / 2f, artistY, artistPaint)
+            } else {
+                c.drawText(titleText, margin, titleY, titlePaint)
+                c.drawText(artistText, margin, artistY, artistPaint)
+            }
+            dividerY = artistY + w * 0.036f
+        } else {
+            val thumb = w * 0.148f
+            val thumbRect = RectF(margin, margin, margin + thumb, margin + thumb)
+            if (square != null) {
+                c.save()
+                c.clipPath(Path().apply { addRoundRect(thumbRect, thumb * 0.14f, thumb * 0.14f, Path.Direction.CW) })
+                c.drawBitmap(square, null, thumbRect, image)
+                c.restore()
+            } else {
+                paint.color = Color.argb(35, 255, 255, 255)
+                c.drawRoundRect(thumbRect, thumb * 0.14f, thumb * 0.14f, paint)
+            }
+            val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; textSize = w * 0.041f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+            val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = soft; textSize = w * 0.035f }
+            val textX = thumbRect.right + w * 0.035f
+            val textMax = w - textX - margin
+            c.drawText(TextUtils.ellipsize(title, titlePaint, textMax, TextUtils.TruncateAt.END).toString(), textX, margin + thumb * 0.42f, titlePaint)
+            c.drawText(TextUtils.ellipsize(artist, artistPaint, textMax, TextUtils.TruncateAt.END).toString(), textX, margin + thumb * 0.80f, artistPaint)
+            dividerY = thumbRect.bottom + w * 0.036f
+        }
+
+        // Hairline divider separating song header from lyrics.
+        paint.color = Color.argb(46, 255, 255, 255)
+        paint.strokeWidth = 2f
+        c.drawLine(margin, dividerY, w - margin, dividerY, paint)
+
+        // Brand mark at bottom-left.
+        val brandH = w * 0.044f
+        val brandY = h - margin - brandH / 2f
+        ShareCard.drawBrand(c, margin + ShareCard.brandWidth(brandH), brandY, brandH, Color.argb(235, 255, 255, 255))
+
+        val area = RectF(margin, dividerY + h * 0.035f, w - margin, brandY - brandH - h * 0.035f)
+
+        // Optional watermark behind lyrics on the Backdrop theme.
+        if (isBackdrop && square != null) {
+            val markSize = w * 0.96f
+            val markTop = area.centerY() - markSize / 2f
+            val markRect = RectF((w - markSize) / 2f, markTop, (w + markSize) / 2f, markTop + markSize)
+            image.alpha = 62
+            c.drawBitmap(square, null, markRect, image)
+            image.alpha = 255
+            paint.shader = RadialGradient(
+                area.centerX(), area.centerY(), markSize * 0.62f,
+                Color.TRANSPARENT, Color.argb(215, 7, 7, 9), Shader.TileMode.CLAMP,
+            )
+            c.drawRect(0f, dividerY + 2f, w, h, paint)
+            paint.shader = null
+        }
+
+        val linePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+        val alignment = if (centered) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL
+        var size = if (isPoster) w * 0.064f else w * 0.074f
+        var layouts: List<StaticLayout>
+        var gap: Float
+        while (true) {
+            linePaint.textSize = size
+            gap = size * 0.42f
+            layouts = lines.map { line ->
+                StaticLayout.Builder.obtain(line, 0, line.length, linePaint, area.width().toInt())
+                    .setAlignment(alignment)
+                    .setLineSpacing(0f, 1.04f)
+                    .build()
+            }
+            val total = layouts.sumOf { it.height } + gap * (layouts.size - 1)
+            if (total <= area.height() || size < w * 0.032f) break
+            size *= 0.93f
+        }
+        val total = layouts.sumOf { it.height } + gap * (layouts.size - 1)
+        var y = if (isPoster && !story && !centered) area.top else area.top + ((area.height() - total) / 2f).coerceAtLeast(0f)
+        for (layout in layouts) {
+            c.save()
+            c.translate(area.left, y)
+            layout.draw(c)
+            c.restore()
+            y += layout.height + gap
+        }
+    }
+
+    private fun deepCoverTone(colour: Int): Int {
+        val hsv = FloatArray(3)
+        Color.colorToHSV(colour, hsv)
+        hsv[1] = hsv[1].coerceIn(0.28f, 0.72f)
+        hsv[2] = hsv[2].coerceIn(0.14f, 0.24f)
+        return Color.HSVToColor(hsv)
     }
 
     /** Samples two distinct, boosted tones from opposite regions of [b] for vibrant gradients. */
