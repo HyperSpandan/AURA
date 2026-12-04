@@ -1,5 +1,5 @@
 import { MonitorSmartphone } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   BackwardIcon,
   ForwardIcon,
@@ -34,8 +34,8 @@ const action = 'grid h-7 w-6 place-items-center rounded-[4px] text-primary aria-
 const fading = `${action} transition-opacity group-data-volume-open/actions:pointer-events-none group-data-volume-open/actions:opacity-0`;
 
 const slider = [
-  'absolute top-1/2 right-[33px] mx-0 mb-0 -mt-2 block h-4 w-24 cursor-pointer appearance-none bg-transparent',
-  'pointer-events-none translate-x-2 opacity-0 transition-[opacity,translate]',
+  'absolute top-1/2 right-[30px] mx-0 mb-0 -mt-3.5 block h-7 w-24 cursor-pointer appearance-none bg-transparent',
+  'pointer-events-none translate-x-2 opacity-0 transition-[opacity,translate] duration-150',
   'data-open:pointer-events-auto data-open:translate-none data-open:opacity-100',
   '[&::-webkit-slider-runnable-track]:h-1 [&::-webkit-slider-runnable-track]:rounded-[2px] [&::-webkit-slider-runnable-track]:bg-[linear-gradient(to_right,var(--systemPrimary)_var(--fill),var(--systemQuaternary)_var(--fill))]',
   '[&::-moz-range-track]:h-1 [&::-moz-range-track]:rounded-[2px] [&::-moz-range-track]:bg-[linear-gradient(to_right,var(--systemPrimary)_var(--fill),var(--systemQuaternary)_var(--fill))]',
@@ -47,13 +47,33 @@ const slider = [
  * Apple's volume control: the speaker mutes, and hovering it slides the level
  * in where the other actions were (they fade out while it's open).
  */
-function VolumeControl({ open, onOpen }: { open: boolean; onOpen: () => void }) {
+function VolumeControl({
+  open,
+  onOpen,
+  onDragChange,
+}: {
+  open: boolean;
+  onOpen: () => void;
+  onDragChange: (dragging: boolean) => void;
+}) {
   const remote = useControlling();
   const volume = usePlayer((s) => s.volume);
   const muted = usePlayer((s) => s.muted);
   const setVolume = usePlayer((s) => s.setVolume);
   const toggleMute = usePlayer((s) => s.toggleMute);
   const level = remote ? (remote.state?.volume ?? 1) : (muted ? 0 : volume);
+
+  const startDrag = () => {
+    onDragChange(true);
+    const stop = () => {
+      onDragChange(false);
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+    };
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+  };
+
   return (
     <>
       <input
@@ -67,6 +87,7 @@ function VolumeControl({ open, onOpen }: { open: boolean; onOpen: () => void }) 
         aria-label="Volume"
         tabIndex={open ? 0 : -1}
         style={{ '--fill': `${level * 100}%` } as React.CSSProperties}
+        onPointerDown={startDrag}
         onChange={(e) => {
           const v = Number(e.currentTarget.value);
           if (remote) {
@@ -133,6 +154,23 @@ export function PlayerBar() {
   const repeat = remote ? (remote.state?.repeat ?? 'off') : localRepeat;
   const { togglePlay, next, previous, toggleShuffle, cycleRepeat } = usePlayer.getState();
   const [volumeOpen, setVolumeOpen] = useState(false);
+  const volumeDragging = useRef(false);
+  const volumeHover = useRef(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
+
+  const openVolume = () => {
+    clearTimeout(closeTimer.current);
+    setVolumeOpen(true);
+  };
+  const scheduleCloseVolume = () => {
+    clearTimeout(closeTimer.current);
+    if (volumeDragging.current) return;
+    closeTimer.current = setTimeout(() => {
+      if (!volumeDragging.current && !volumeHover.current) setVolumeOpen(false);
+    }, 150);
+  };
 
   return (
     // The side panel overlays the page; the pill re-centres in what's left. It slides there
@@ -185,9 +223,18 @@ export function PlayerBar() {
         <div
           className="group/actions relative flex items-center justify-end gap-[9px]"
           data-volume-open={volumeOpen || undefined}
-          onPointerLeave={() => setVolumeOpen(false)}
+          onPointerEnter={() => {
+            volumeHover.current = true;
+            clearTimeout(closeTimer.current);
+          }}
+          onPointerLeave={() => {
+            volumeHover.current = false;
+            scheduleCloseVolume();
+          }}
           onBlur={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setVolumeOpen(false);
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null) && !volumeDragging.current) {
+              setVolumeOpen(false);
+            }
           }}
         >
           <FavoriteButton videoId={videoId} className={fading} />
@@ -224,7 +271,14 @@ export function PlayerBar() {
           >
             <MonitorSmartphone size={18} />
           </button>
-          <VolumeControl open={volumeOpen} onOpen={() => setVolumeOpen(true)} />
+          <VolumeControl
+            open={volumeOpen}
+            onOpen={openVolume}
+            onDragChange={(dragging) => {
+              volumeDragging.current = dragging;
+              if (!dragging && !volumeHover.current) scheduleCloseVolume();
+            }}
+          />
         </div>
       </GlassCard>
     </div>
