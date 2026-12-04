@@ -27,4 +27,14 @@ class LyricCardTest {
         val long = List(LyricCard.MAX_LINES) { "A much longer line of the song that goes on and on for a while" }
         LyricCard.draw(null, long, "Song", "Artist").compress(Bitmap.CompressFormat.PNG, 100, File("build/screenshots/share/lyrics-long.png").outputStream())
     }
+
+    @Test fun drawsAllThemes() {
+        val lines = listOf("I've been running through the night", "chasing every light I see")
+        for (theme in LyricCardTheme.entries) {
+            val card = LyricCard.draw(coverArt(), lines, "Blinding Lights", "The Weeknd", story = false, theme = theme, centered = theme == LyricCardTheme.SERIF)
+            assertEquals(LyricCard.WIDTH, card.width)
+            assertEquals(LyricCard.HEIGHT, card.height)
+            File("build/screenshots/share/lyrics-theme-${theme.name.lowercase()}.png").apply { parentFile!!.mkdirs() }.outputStream().use { card.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+    }
 }
