@@ -255,6 +255,13 @@ class PlaybackService : MediaLibraryService() {
                             (BitPerfectUsb.wanted && source != C.ENCODING_PCM_16BIT && source != C.ENCODING_PCM_8BIT)
                         )
                 },
+                targetSampleRate = {
+                    if (BitPerfectUsb.wanted || stretching()) 0
+                    else {
+                        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                        am?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()?.takeIf { it in 44100..192000 } ?: 48000
+                    }
+                },
             )
         }
         val renderers = renderersFor(dsp, exclusive = true)

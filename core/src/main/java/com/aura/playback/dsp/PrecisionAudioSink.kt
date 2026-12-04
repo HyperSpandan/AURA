@@ -33,6 +33,8 @@ class PrecisionAudioSink(
     private val dsp: DspAudioProcessor,
     /** Whether to put out float for a song whose decoder gives this [C] encoding. */
     private val floatWanted: (sourceEncoding: Int) -> Boolean,
+    /** Target device sample rate when resampling in DSP (0 keeps source rate). */
+    private val targetSampleRate: () -> Int = { 0 },
 ) : ForwardingAudioSink(delegate) {
 
     private var precise = false
@@ -40,6 +42,8 @@ class PrecisionAudioSink(
     private var outputEncoding = C.ENCODING_INVALID
     private var channels = 0
     private var sampleRate = 0
+    private var outputSampleRate = 0
+    private var resampler: SincResampler? = null
     private var dither = Dither16(0)
     private var floats: ByteBuffer = ByteBuffer.allocateDirect(0).order(ByteOrder.nativeOrder())
     private var out: ByteBuffer = ByteBuffer.allocateDirect(0).order(ByteOrder.nativeOrder())
@@ -77,16 +81,28 @@ class PrecisionAudioSink(
         com.aura.playback.BitPerfectUsb.sourceEncoding = inputEncoding
         channels = format.channelCount
         sampleRate = format.sampleRate
-        val floatFormat = format.buildUpon().setPcmEncoding(C.ENCODING_PCM_FLOAT).build()
+        val wantedRate = targetSampleRate()
+        outputSampleRate = if (wantedRate > 0 && wantedRate != sampleRate && !com.aura.playback.BitPerfectUsb.wanted) {
+            wantedRate
+        } else {
+            sampleRate
+        }
+        resampler = if (outputSampleRate != sampleRate) SincResampler(sampleRate, outputSampleRate, channels) else null
+        val floatFormat = format.buildUpon().setSampleRate(outputSampleRate).setPcmEncoding(C.ENCODING_PCM_FLOAT).build()
         outputEncoding = if (floatWanted(inputEncoding) && delegate.getFormatSupport(floatFormat) == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY) {
             C.ENCODING_PCM_FLOAT
         } else {
             C.ENCODING_PCM_16BIT
         }
         dither = Dither16(channels)
-        dsp.configure(AudioProcessor.AudioFormat(sampleRate, channels, C.ENCODING_PCM_FLOAT))
+        dsp.configure(AudioProcessor.AudioFormat(outputSampleRate, channels, C.ENCODING_PCM_FLOAT))
         dsp.flush()
-        super.configure(withFormat(audioSinkConfig, format.buildUpon().setPcmEncoding(outputEncoding).build()))
+        super.configure(
+            withFormat(
+                audioSinkConfig,
+                format.buildUpon().setSampleRate(outputSampleRate).setPcmEncoding(outputEncoding).build(),
+            ),
+        )
     }
 
     /** [config] as it was, for [format]. */
@@ -125,10 +141,10 @@ class PrecisionAudioSink(
 
     /** The effects are off and the output is the decoder's own format: nothing to do to the samples. */
     private fun untouched(): Boolean =
-        inputEncoding == outputEncoding && dsp.params.isNeutral &&
+        inputEncoding == outputEncoding && outputSampleRate == sampleRate && dsp.params.isNeutral &&
             DspAudioProcessor.masterGain >= 0.999f && !DspAudioProcessor.silenced
 
-    /** [input], all of it, through the effects and into [out], in the output's encoding. */
+    /** [input], all of it, through the resampler, effects, and into [out], in the output's encoding. */
     private fun process(input: ByteBuffer): ByteBuffer {
         val inFrame = bytesPerSample(inputEncoding) * channels
         val frames = input.remaining() / inFrame
@@ -137,7 +153,8 @@ class PrecisionAudioSink(
         // A trailing partial frame, if a decoder ever left one, is dropped rather than misread.
         input.position(input.limit())
         floats.flip()
-        dsp.queueInput(floats)
+        val stageIn = resampler?.process(floats) ?: floats
+        dsp.queueInput(stageIn)
         val processed = dsp.output.order(ByteOrder.nativeOrder())
         val samples = processed.remaining() / 4
         out = room(out, samples * if (outputEncoding == C.ENCODING_PCM_FLOAT) 4 else 2)
@@ -200,6 +217,7 @@ class PrecisionAudioSink(
 
     override fun flush() {
         pending = null
+        resampler?.flush()
         if (precise) dsp.flush()
         super.flush()
     }
@@ -207,6 +225,7 @@ class PrecisionAudioSink(
     override fun reset() {
         pending = null
         precise = false
+        resampler = null
         dsp.reset()
         super.reset()
     }
@@ -236,7 +255,8 @@ class PrecisionAudioSink(
  * quantises the same on both.
  */
 class Dither16(channels: Int) {
-    private val error = FloatArray(channels)
+    private val error1 = FloatArray(channels)
+    private val error2 = FloatArray(channels)
     private var state = -0x61c8864680b583ebL
     private var current = 0f
 
@@ -251,10 +271,17 @@ class Dither16(channels: Int) {
     }
 
     fun encode(sample: Float, channel: Int): Short {
-        if (sample == 0f) { error[channel] = 0f; return 0 }
-        val desired = sample * 32767f + error[channel]
+        if (sample == 0f) {
+            error1[channel] = 0f
+            error2[channel] = 0f
+            return 0
+        }
+        val shaped = (1.0f * error1[channel] - 0.35f * error2[channel]).coerceIn(-0.9f, 0.9f)
+        val desired = sample * 32767f + shaped
         val q = Math.round(desired + current).coerceIn(-32768, 32767)
-        error[channel] = desired - q
+        val err = (desired - q).coerceIn(-1.0f, 1.0f)
+        error2[channel] = error1[channel]
+        error1[channel] = err
         return q.toShort()
     }
 }
