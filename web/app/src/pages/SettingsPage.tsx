@@ -276,10 +276,11 @@ export default function SettingsPage() {
   const room = useRoom((s) => s.view);
   const connectView = useConnect((s) => s.view);
   const autoplay = usePlayer((s) => s.autoplay);
+  const automix = usePlayer((s) => s.automix);
   const crossfadeSec = usePlayer((s) => s.crossfadeSec);
   const shareHistory = useHistorySettings((s) => s.share);
   const setShareHistory = useHistorySettings((s) => s.setShare);
-  const { setAutoplay, setCrossfade } = usePlayer.getState();
+  const { setAutoplay, setAutomix, setCrossfade } = usePlayer.getState();
   const [lyrics, setLyrics] = useState(false);
   const setSupportOpen = useUi((s) => s.setSupportOpen);
   const lossless = useAddons((st) => st.lossless);
@@ -324,12 +325,13 @@ export default function SettingsPage() {
           <Section id="playback" title="Playback">
             <section className={settingsUi.group}>
               <Toggle label="AutoPlay" detail="When the queue ends, keep playing similar music." checked={autoplay} onChange={setAutoplay} />
+              <Toggle label="Automix" detail="DJ-style transition with bass swap, treble tame, and silence detection." checked={automix} onChange={setAutomix} />
               <label className={settingsUi.controlRow}>
                 <span className={settingsUi.rowText}>
                   <span>Crossfade</span>
-                  <span className={settingsUi.rowDetail}>Blend the end of one song into the next.</span>
+                  <span className={settingsUi.rowDetail}>{automix ? 'Handled automatically by Automix.' : 'Blend the end of one song into the next.'}</span>
                 </span>
-                <select className={settingsUi.select} value={crossfadeSec} onChange={(e) => setCrossfade(Number(e.currentTarget.value))}>
+                <select className={settingsUi.select} disabled={automix} value={crossfadeSec} onChange={(e) => setCrossfade(Number(e.currentTarget.value))}>
                   {CROSSFADE_CHOICES.map((seconds) => (
                     <option key={seconds} value={seconds}>
                       {seconds === 0 ? 'Off' : `${seconds} seconds`}

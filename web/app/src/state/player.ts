@@ -23,6 +23,15 @@ import {
 import { trackLog } from '@/playback/trackLog';
 import type { LoadedTrack, YouTubeEngine } from '@/playback/youtube/engine';
 import { prefetchLosslessTrack, prunePrewarmedStreams } from '@/playback/losslessPreload';
+import {
+  automixBassCuts,
+  automixGains,
+  automixTrebleCuts,
+  ensureDeckFilters,
+  measureDeckRmsDb,
+  resetDeckFilters,
+  setDeckFilters,
+} from '@/playback/automix';
 import { recordPlay } from '@/data/history/historyStore';
 
 export interface NowPlaying {
@@ -50,6 +59,7 @@ interface Settings {
   volume: number;
   muted: boolean;
   crossfadeSec: number;
+  automix: boolean;
 }
 
 interface PlayerState extends Settings {
@@ -88,12 +98,13 @@ interface PlayerState extends Settings {
   setVolume: (volume: number) => void;
   toggleMute: () => void;
   setCrossfade: (seconds: number) => void;
+  setAutomix: (on: boolean) => void;
 }
 
 // ---- Settings, kept across visits ---------------------------------------------------
 
 const SETTINGS_KEY = 'aura:player';
-const DEFAULT_SETTINGS: Settings = { shuffle: false, repeat: 'off', autoplay: true, volume: 1, muted: false, crossfadeSec: 0 };
+const DEFAULT_SETTINGS: Settings = { shuffle: false, repeat: 'off', autoplay: true, volume: 1, muted: false, crossfadeSec: 0, automix: false };
 
 function loadSettings(): Settings {
   try {
@@ -104,8 +115,8 @@ function loadSettings(): Settings {
 }
 
 function saveSettings(state: Settings) {
-  const { shuffle, repeat, autoplay, volume, muted, crossfadeSec } = state;
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify({ shuffle, repeat, autoplay, volume, muted, crossfadeSec }));
+  const { shuffle, repeat, autoplay, volume, muted, crossfadeSec, automix } = state;
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify({ shuffle, repeat, autoplay, volume, muted, crossfadeSec, automix }));
 }
 
 // ---- Decks: two engines, so a crossfade can play the next track under this one ------------
@@ -463,6 +474,12 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     set({ crossfadeSec });
     saveSettings(get());
   },
+
+  setAutomix(automix) {
+    set({ automix });
+    if (!automix) cancelCrossfade();
+    saveSettings(get());
+  },
 }));
 
 // For browser-driven tests, next to __bcAudio.
@@ -692,18 +709,36 @@ function cancelCrossfade() {
   if (!decks) return;
   // Whichever deck isn't in front stops; the one in front plays on at full volume.
   void decks[1 - active]!.engine.stop().catch(() => {});
+  resetDeckFilters(decks[0]!.audio);
+  resetDeckFilters(decks[1]!.audio);
   decks[active]!.gain = 1;
   applyVolumes();
   if (wasPending) loadToken++;
 }
 
-/** Called as the track in front plays: within the crossfade length of its end, start the next one underneath. */
+const AUTOMIX_BLEND_SEC = 8;
+const AUTOMIX_SILENCE_WINDOW_SEC = 16;
+const AUTOMIX_QUIET_DB = -38;
+
+/** Called as the track in front plays: within the crossfade/automix window of its end, start the next one underneath. */
 function maybeCrossfade() {
   const state = usePlayer.getState();
-  if (!decks || fade || !state.crossfadeSec || state.status !== 'playing') return;
+  const useAutomix = state.automix;
+  if (!decks || fade || (!useAutomix && !state.crossfadeSec) || state.status !== 'playing') return;
   const front = decks[active]!;
   const remaining = front.audio.duration - front.audio.currentTime;
-  if (!Number.isFinite(remaining) || remaining > state.crossfadeSec || remaining < 1) return;
+  if (!Number.isFinite(remaining) || remaining < 1) return;
+
+  if (useAutomix) {
+    if (remaining > AUTOMIX_SILENCE_WINDOW_SEC) return;
+    ensureDeckFilters(front.audio);
+    const rmsDb = measureDeckRmsDb(front.audio);
+    const quietOutro = rmsDb !== null && rmsDb < AUTOMIX_QUIET_DB;
+    if (remaining > AUTOMIX_BLEND_SEC && !quietOutro) return;
+  } else if (remaining > state.crossfadeSec) {
+    return;
+  }
+
   const plan = planNext(true);
   if (!plan || plan.kind !== 'index') return;
 
@@ -713,7 +748,7 @@ function maybeCrossfade() {
   fade = { token, frame: 0, pending: true };
   back.gain = 0;
   applyVolumes();
-  trackLog.i(`crossfading into the next track over ${Math.round(remaining)}s`, entry.track.videoId);
+  trackLog.i(`${useAutomix ? 'automixing' : 'crossfading'} into the next track over ${Math.round(Math.min(remaining, useAutomix ? AUTOMIX_BLEND_SEC : state.crossfadeSec))}s`, entry.track.videoId);
 
   back.engine
     .load(entry.track.videoId, { autoplay: true, hint: searchHintOf(entry.track) })
@@ -728,24 +763,33 @@ function maybeCrossfade() {
       applyTrack(track, entry.track);
       afterTrackStarted();
 
-      const length = Math.max(0.5, Math.min(from.audio.duration - from.audio.currentTime, usePlayer.getState().crossfadeSec)) * 1000;
+      const targetSec = useAutomix ? AUTOMIX_BLEND_SEC : usePlayer.getState().crossfadeSec;
+      const length = Math.max(0.5, Math.min(from.audio.duration - from.audio.currentTime, targetSec)) * 1000;
       const started = performance.now();
       const step = () => {
         if (!fade || fade.token !== token) return;
         const t = Math.min(1, (performance.now() - started) / length);
-        // Equal-power with summed-amplitude headroom cap (1.2) so overlapping masters don't clip.
-        const out = Math.cos((t * Math.PI) / 2);
-        const inc = Math.sin((t * Math.PI) / 2);
-        const sum = out + inc;
-        const trim = sum > 1.2 ? 1.2 / sum : 1;
-        from.gain = out * trim;
-        to.gain = inc * trim;
+        if (useAutomix) {
+          const gains = automixGains(t, true);
+          const bass = automixBassCuts(t);
+          const treble = automixTrebleCuts(t);
+          from.gain = gains.out;
+          to.gain = gains.inc;
+          setDeckFilters(from.audio, bass.outHz, treble.outHz);
+          setDeckFilters(to.audio, bass.incHz, treble.incHz);
+        } else {
+          const gains = automixGains(t, false);
+          from.gain = gains.out;
+          to.gain = gains.inc;
+        }
         applyVolumes();
         if (t < 1 && !from.audio.ended) fade.frame = window.setTimeout(step, FADE_STEP_MS);
         else {
           fade = null;
           to.gain = 1;
           from.gain = 1;
+          resetDeckFilters(from.audio);
+          resetDeckFilters(to.audio);
           void from.engine.stop().catch(() => {});
           applyVolumes();
         }
