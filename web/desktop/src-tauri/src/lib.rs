@@ -104,7 +104,7 @@ async fn handle_http_fetch(app: &AppHandle, params: Value) -> Result<Value, Stri
             header_map.insert("referer", HeaderValue::from_static("https://www.youtube.com/"));
         }
     }
-    if req.url.contains("youtube.com") && !header_map.contains_key("user-agent") {
+    if (req.url.contains("youtube.com") || req.url.contains("googlevideo.com")) && !header_map.contains_key("user-agent") {
         header_map.insert(
             "user-agent",
             HeaderValue::from_static("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
