@@ -2,12 +2,13 @@ import { RefractedText } from '@/components/refracted-text';
 import { isTauriDesktop } from '@/extension/tauriBridge';
 import { useRemoteConfig } from '@/config/remote';
 import { syncPublished } from '@/addons/client';
-import { Clock, RefreshCw, Settings, Sparkles, ListMusic } from 'lucide-react';
+import { Clock, Play, RefreshCw, Settings, Sparkles, ListMusic } from 'lucide-react';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { queryClient } from '@/lib/queryClient';
 import { homeSections } from './homeSections';
 import { Fragment, useEffect, useRef } from 'react';
 import { Shelves, TrackShelf } from '@/components/music/ShelfView';
+import { playList, toTrack } from '@/components/music/play';
 import { LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { useHome, useLibrary, useYouTubeReady } from '@/data/music/queries';
 import type { MusicItem, Track } from '@/data/music/types';
@@ -196,10 +197,43 @@ export default function HomePage() {
       {runtime.sections.filter(s => s.enabled).map(section => {
         const title = (fallback: string) => section.title || fallback;
         switch (section.id) {
-          case 'quick-picks': return <Fragment key={section.id}>
-            <div className="ot-quick-title"><h2>{title('Quick picks')}</h2><PrefetchLink className="ot-circle-button" to="/library/recent" aria-label="Listening history"><Clock size={20} /></PrefetchLink></div>
-            {arranged.quick ? <Shelves shelves={[{ ...arranged.quick, title: title('Quick picks') }]} /> : recent.length > 0 && <TrackShelf title={title('Quick picks')} to="/library/recent" tracks={recent} source={RECENT_SOURCE} />}
-          </Fragment>;
+          case 'quick-picks': {
+            const quickTitle = title('Quick picks');
+            const quickTracks = arranged.quick
+              ? arranged.quick.items.filter((i) => i.kind === 'song' || i.kind === 'video').map((i) => toTrack(i))
+              : recent;
+            return (
+              <Fragment key={section.id}>
+                <div className="ot-quick-title">
+                  <h2>{quickTitle}</h2>
+                  <div className="flex items-center gap-2">
+                    {quickTracks.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          playList(quickTracks, 0, {
+                            source: arranged.quick ? { title: quickTitle, type: 'home' } : RECENT_SOURCE,
+                          })
+                        }
+                        className="ot-press inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.08] px-3 py-1.5 type-footnote font-semibold text-primary backdrop-blur-md transition-colors hover:bg-white/[0.15]"
+                      >
+                        <Play size={12} className="fill-current" />
+                        <span>Play all</span>
+                      </button>
+                    )}
+                    <PrefetchLink className="ot-circle-button" to="/library/recent" aria-label="Listening history">
+                      <Clock size={20} />
+                    </PrefetchLink>
+                  </div>
+                </div>
+                {arranged.quick ? (
+                  <Shelves shelves={[{ ...arranged.quick, title: quickTitle }]} />
+                ) : (
+                  recent.length > 0 && <TrackShelf title={quickTitle} to="/library/recent" tracks={recent} source={RECENT_SOURCE} />
+                )}
+              </Fragment>
+            );
+          }
           case 'mixes': return <div className="ot-home-links" key={section.id}><PrefetchLink to="/library/made-for-you"><Sparkles size={18} />{title('Made for you')}</PrefetchLink><PrefetchLink to="/library/playlists"><ListMusic size={18} />Your playlists</PrefetchLink></div>;
           case 'featured-playlists': return runtime.playlists.length > 0 && <Shelves key={section.id} shelves={[{
             title: title('From the community'), strapline: null, layout: 'square', seeAll: null,
