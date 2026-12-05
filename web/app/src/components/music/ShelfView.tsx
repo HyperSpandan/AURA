@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Play } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { shelfHeader, shelfKinds, shelfList, shelfSection, type ShelfKind } from '@/components/shelf';
@@ -7,7 +7,7 @@ import type { QueueSource } from '@/playback/queue/timeline';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { browseHref } from './links';
 import { CircleLockup, SquareLockup, TrackLockup, VideoLockup } from './Lockups';
-import { playList, playTrack } from './play';
+import { playList, playTrack, toTrack } from './play';
 
 // Arrow buttons: round frosted discs at each end, only ≥1000px, rising in on shelf hover (.ot-arrow).
 const arrow =
@@ -89,10 +89,10 @@ export function ShelfScroller({ kind, children }: { kind: ShelfKind; children: R
   );
 }
 
-/** A shelf's title, a link with a chevron when there's a page behind it. */
-function ShelfTitle({ title, to }: { title: string; to?: string | null }) {
+/** A shelf's title, a link with a chevron when there's a page behind it, plus an optional Play all action. */
+function ShelfTitle({ title, to, onPlayAll }: { title: string; to?: string | null; onPlayAll?: () => void }) {
   return (
-    <div className={shelfHeader}>
+    <div className={`${shelfHeader} justify-between gap-3`}>
       <h2 className="type-title-2-emphasized tracking-[-0.01em]">
         {to ? (
           <PrefetchLink to={to} className="group/title inline-flex items-center gap-0.5">
@@ -103,6 +103,16 @@ function ShelfTitle({ title, to }: { title: string; to?: string | null }) {
           title
         )}
       </h2>
+      {onPlayAll && (
+        <button
+          type="button"
+          onClick={onPlayAll}
+          className="ot-press inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.08] px-3 py-1 type-footnote font-semibold text-primary backdrop-blur-md transition-colors hover:bg-white/[0.15]"
+        >
+          <Play size={12} className="fill-current" />
+          <span>Play all</span>
+        </button>
+      )}
     </div>
   );
 }
@@ -127,7 +137,11 @@ export const trackItem = (track: Track): MusicItem => ({
 export function TrackShelf({ title, to, tracks, source }: { title: string; to?: string | null; tracks: Track[]; source: QueueSource }) {
   return (
     <section className={shelfSection} aria-label={title}>
-      <ShelfTitle title={title} to={to} />
+      <ShelfTitle
+        title={title}
+        to={to}
+        onPlayAll={tracks.length > 0 ? () => playList(tracks, 0, { source }) : undefined}
+      />
       <ShelfScroller key={tracks.length} kind="tracks">
         {tracks.map((track, i) => (
           <li key={track.videoId}>
@@ -141,9 +155,20 @@ export function TrackShelf({ title, to, tracks, source }: { title: string; to?: 
 
 /** A titled horizontal shelf (report §2): grid columns per breakpoint, scroll-snap, hover arrows. */
 export function ShelfView({ shelf }: { shelf: Shelf }) {
+  const playableTracks = shelf.items
+    .filter((item) => item.kind === 'song' || item.kind === 'video')
+    .map((item) => toTrack(item));
   return (
     <section className={shelfSection} aria-label={shelf.title}>
-      <ShelfTitle title={shelf.title} to={shelf.seeAll ? browseHref(shelf.seeAll) : null} />
+      <ShelfTitle
+        title={shelf.title}
+        to={shelf.seeAll ? browseHref(shelf.seeAll) : null}
+        onPlayAll={
+          playableTracks.length > 0
+            ? () => playList(playableTracks, 0, { source: { title: shelf.title, type: 'home' } })
+            : undefined
+        }
+      />
       <ShelfScroller key={shelf.items.length} kind={shelf.layout}>
         {shelf.items.map((item, i) => (
           <li key={`${item.id}-${i}`}>{renderItem(shelf, item)}</li>
