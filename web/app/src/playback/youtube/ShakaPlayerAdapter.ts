@@ -312,15 +312,15 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
 
 
       let response: Response;
-      try {
-        response = await fetch(uri, init);
-      } catch (err) {
-        if (!isTauriDesktop() || abortController.signal.aborted) throw err;
+      const parsedUrl = new URL(uri);
+      if (isTauriDesktop() && parsedUrl.hostname.endsWith('.googlevideo.com')) {
         const hdrs: Record<string, string> = {};
         if (init.headers) {
           new Headers(init.headers).forEach((v, k) => (hdrs[k] = v));
         }
-        response = await bridgeYtFetchStream(new URL(uri), init.method ?? 'GET', hdrs, init.body, init.signal);
+        response = await bridgeYtFetchStream(parsedUrl, init.method ?? 'GET', hdrs, init.body, init.signal);
+      } else {
+        response = await fetch(uri, init);
       }
       headersReceived(headersToGenericObject(response.headers));
 

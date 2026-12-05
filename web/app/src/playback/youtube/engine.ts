@@ -10,7 +10,8 @@ import { timed, trackLog } from '../trackLog';
 import { botguard } from './botguard';
 import { isTauriDesktop } from '@/extension/tauriBridge';
 import { ytAuthSnapshot } from '@/extension/useYtAuth';
-import { getInnertube, getSignedInnertube } from './innertube';
+import { bridgeYtFetch, getInnertube, getSignedInnertube } from './innertube';
+import { headersToGenericObject, makeResponse } from './shakaHelpers';
 import {
   CLIENT_ATTEMPTS,
   usesWebPo,
@@ -572,11 +573,15 @@ export class YouTubeEngine {
    */
   private async directManifest({ videoId, client, info }: ResolvedPlayer): Promise<string> {
     // The SABR adapter's dispose() unregisters Shaka's http(s) schemes
-    // outright; put Shaka's own fetch plugin back before a plain load.
+    // outright; put Shaka's own fetch plugin back before a plain load, routing
+    // googlevideo.com through the desktop bridge where there is no extension.
+    const schemePlugin: shaka.extern.SchemePlugin = isTauriDesktop()
+      ? desktopDirectPlugin
+      : shaka.net.HttpFetchPlugin.parse;
     for (const scheme of ['http', 'https']) {
       shaka.net.NetworkingEngine.registerScheme(
         scheme,
-        shaka.net.HttpFetchPlugin.parse,
+        schemePlugin,
         shaka.net.NetworkingEngine.PluginPriority.FALLBACK,
       );
     }
@@ -728,18 +733,16 @@ export class YouTubeEngine {
     const current = this.current;
     const line = `Shaka error ${error.code} (severity ${error.severity}): ${describe(error)}`;
     const refusal = isRefusal(error);
-    if (error.severity !== shaka.util.Error.Severity.CRITICAL) {
-      if (refusal) trackLog.w(line, current?.videoId ?? null);
+    if (!refusal) {
+      if (error.severity === shaka.util.Error.Severity.CRITICAL) trackLog.w(line, current?.videoId ?? null);
       else trackLog.d(line, current?.videoId ?? null);
       return;
     }
     trackLog.w(line, current?.videoId ?? null);
-    if (this.loading || !current) return;
+    if (this.loading || !current || error.severity !== shaka.util.Error.Severity.CRITICAL) return;
     // Recover once per track and client; later errors from the same stream are echoes.
     this.current = null;
-    if (refusal) {
-      excludeClient(current.videoId, current.client, `stream error ${error.code}`, current.signed);
-    }
+    excludeClient(current.videoId, current.client, `stream error ${error.code}`, current.signed);
     const resumeAt = this.audio.currentTime;
     const wasPlaying = !this.audio.paused;
     this.load(current.videoId, { startSec: resumeAt, autoplay: wasPlaying })
@@ -766,6 +769,39 @@ export class YouTubeEngine {
     this.adapter = null;
   }
 }
+
+const desktopDirectPlugin: shaka.extern.SchemePlugin = (
+  uri,
+  request,
+  requestType,
+  _progressUpdated,
+  headersReceived,
+  config,
+) => {
+  const url = new URL(uri);
+  if (!url.hostname.endsWith('.googlevideo.com')) {
+    return shaka.net.HttpFetchPlugin.parse(uri, request, requestType, _progressUpdated, headersReceived, config);
+  }
+  const controller = new AbortController();
+  const pending = (async () => {
+    const res = await bridgeYtFetch(
+      url,
+      request.method || 'GET',
+      request.headers,
+      (request.body ?? undefined) as BodyInit | undefined,
+      controller.signal,
+      false,
+    );
+    const headers = headersToGenericObject(res.headers);
+    headersReceived(headers);
+    const data = await res.arrayBuffer();
+    return makeResponse(headers, data, res.status, uri, res.url || uri, request, requestType);
+  })();
+  return new shaka.util.AbortableOperation(pending, () => {
+    controller.abort();
+    return Promise.resolve();
+  });
+};
 
 /** Whether the response carries audio URLs to fetch directly (VISIONOS does; the web clients only offer SABR). */
 function hasDirectAudio(info: YT.VideoInfo): boolean {
