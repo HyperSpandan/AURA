@@ -109,6 +109,124 @@ export async function bridgeYtFetch(
   });
 }
 
+let streamSeq = 0;
+
+/**
+ * True chunked streaming over the desktop bridge: Rust sends HTTP headers
+ * immediately and emits `yt.stream` chunks as they arrive from reqwest, so
+ * Shaka's SabrUmpProcessor reads progressively and aborts early just like Web.
+ */
+export async function bridgeYtFetchStream(
+  url: URL,
+  method: string,
+  headers: Record<string, string>,
+  body: BodyInit | null | undefined,
+  signal: AbortSignal | null | undefined,
+): Promise<Response> {
+  const bridge = getBridge();
+  if (!bridge) throw new Error('YouTube requests need the AURA extension or desktop bridge');
+
+  let bodyText: string | undefined;
+  let bodyEncoding: 'text' | 'base64' | undefined;
+  if (body != null) {
+    if (typeof body === 'string') {
+      bodyText = body;
+      bodyEncoding = 'text';
+    } else {
+      const buf = new Uint8Array(await new Response(body).arrayBuffer());
+      let binary = '';
+      for (let i = 0; i < buf.length; i++) binary += String.fromCharCode(buf[i]!);
+      bodyText = btoa(binary);
+      bodyEncoding = 'base64';
+    }
+  }
+
+  const id = `s-${++streamSeq}-${Date.now()}`;
+  let closed = false;
+  let unsub: (() => void) | null = null;
+  let streamCtrl: ReadableStreamDefaultController<Uint8Array> | null = null;
+  const buffered: Array<{ chunk?: string; end?: boolean; error?: string }> = [];
+
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    unsub?.();
+    unsub = null;
+  };
+
+  const abortStream = () => {
+    cleanup();
+    void (bridge.call as (m: string, p: unknown) => Promise<unknown>)('yt.fetchAbort', { id }).catch(() => {});
+  };
+
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+  signal?.addEventListener('abort', abortStream, { once: true });
+
+  const handleEvent = (d: { id?: string; chunk?: string; end?: boolean; error?: string }) => {
+    if (!d || d.id !== id || closed) return;
+    if (!streamCtrl) {
+      buffered.push(d);
+      return;
+    }
+    if (d.chunk) {
+      streamCtrl.enqueue(decodeBase64(d.chunk));
+    } else if (d.end) {
+      cleanup();
+      signal?.removeEventListener('abort', abortStream);
+      try { streamCtrl.close(); } catch { /* already closed */ }
+    } else if (d.error) {
+      cleanup();
+      signal?.removeEventListener('abort', abortStream);
+      try { streamCtrl.error(new Error(d.error)); } catch { /* already closed */ }
+    }
+  };
+
+  unsub = bridge.subscribe((ev) => {
+    const msg = ev as { event: string; data: unknown };
+    if (msg.event === 'yt.stream') {
+      handleEvent(msg.data as { id?: string; chunk?: string; end?: boolean; error?: string });
+    }
+  });
+
+  let head: { status: number; headers: Record<string, string> };
+  try {
+    head = (await (bridge.call as (m: string, p: unknown) => Promise<unknown>)('yt.fetchStream', {
+      id,
+      url: url.toString(),
+      method: method.toUpperCase(),
+      headers,
+      ...(bodyText !== undefined && { body: bodyText, bodyEncoding }),
+      auth: false,
+    })) as { status: number; headers: Record<string, string> };
+  } catch (err) {
+    cleanup();
+    signal?.removeEventListener('abort', abortStream);
+    throw err;
+  }
+
+  if (head.status === 204 || head.status === 304) {
+    abortStream();
+    return new Response(null, { status: head.status, headers: head.headers });
+  }
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      streamCtrl = controller;
+      for (const pending of buffered.splice(0)) handleEvent(pending);
+    },
+    cancel() {
+      abortStream();
+    },
+  });
+
+  return new Response(stream, {
+    status: head.status,
+    headers: head.headers,
+  });
+}
+
 async function simpleRequestFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const request = input instanceof Request ? input : null;
   const url = new URL(request ? request.url : input.toString());

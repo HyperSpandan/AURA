@@ -13,10 +13,15 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Manager};
 
 static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static STREAM_TASKS: OnceLock<Mutex<HashMap<String, tokio::task::AbortHandle>>> = OnceLock::new();
+
+fn stream_tasks() -> &'static Mutex<HashMap<String, tokio::task::AbortHandle>> {
+    STREAM_TASKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 pub(crate) fn http_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
@@ -37,6 +42,7 @@ pub struct BridgeCall {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HttpRequestParams {
+    id: Option<String>,
     url: String,
     method: Option<String>,
     headers: Option<HashMap<String, String>>,
@@ -55,10 +61,7 @@ pub struct BridgeResult {
     pub error: Option<String>,
 }
 
-async fn handle_http_fetch(app: &AppHandle, params: Value) -> Result<Value, String> {
-    let req: HttpRequestParams =
-        serde_json::from_value(params).map_err(|e| format!("Invalid http request params: {e}"))?;
-
+fn build_http_request(app: &AppHandle, req: HttpRequestParams) -> Result<reqwest::RequestBuilder, String> {
     let method_str = req.method.as_deref().unwrap_or("GET").to_uppercase();
     let method = reqwest::Method::from_bytes(method_str.as_bytes())
         .map_err(|e| format!("Invalid HTTP method {method_str}: {e}"))?;
@@ -145,15 +148,10 @@ async fn handle_http_fetch(app: &AppHandle, params: Value) -> Result<Value, Stri
             builder = builder.body(body);
         }
     }
+    Ok(builder)
+}
 
-    let response = builder
-        .send()
-        .await
-        .map_err(|e| format!("HTTP request failed: {e}"))?;
-
-    let status = response.status().as_u16();
-    let final_url = response.url().to_string();
-
+fn collect_response_headers(response: &reqwest::Response) -> (HashMap<String, String>, String) {
     let mut res_headers = HashMap::new();
     let mut content_type = String::new();
     for (k, v) in response.headers() {
@@ -165,6 +163,22 @@ async fn handle_http_fetch(app: &AppHandle, params: Value) -> Result<Value, Stri
             res_headers.insert(key, val.to_string());
         }
     }
+    (res_headers, content_type)
+}
+
+async fn handle_http_fetch(app: &AppHandle, params: Value) -> Result<Value, String> {
+    let req: HttpRequestParams =
+        serde_json::from_value(params).map_err(|e| format!("Invalid http request params: {e}"))?;
+    let builder = build_http_request(app, req)?;
+
+    let response = builder
+        .send()
+        .await
+        .map_err(|e| format!("HTTP request failed: {e}"))?;
+
+    let status = response.status().as_u16();
+    let final_url = response.url().to_string();
+    let (res_headers, content_type) = collect_response_headers(&response);
 
     let bytes = response
         .bytes()
@@ -190,6 +204,71 @@ async fn handle_http_fetch(app: &AppHandle, params: Value) -> Result<Value, Stri
         "headers": res_headers,
         "body": body,
         "bodyEncoding": body_encoding,
+        "url": final_url,
+    }))
+}
+
+async fn handle_http_fetch_stream(app: &AppHandle, params: Value) -> Result<Value, String> {
+    let req: HttpRequestParams =
+        serde_json::from_value(params).map_err(|e| format!("Invalid stream request params: {e}"))?;
+    let stream_id = req
+        .id
+        .clone()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Missing stream id".to_string())?;
+    let builder = build_http_request(app, req)?;
+
+    let mut response = builder
+        .send()
+        .await
+        .map_err(|e| format!("HTTP stream request failed: {e}"))?;
+
+    let status = response.status().as_u16();
+    let final_url = response.url().to_string();
+    let (res_headers, _) = collect_response_headers(&response);
+
+    let app_handle = app.clone();
+    let sid = stream_id.clone();
+    let handle = tokio::spawn(async move {
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    if !chunk.is_empty() {
+                        auth::emit_bridge_event(
+                            &app_handle,
+                            "yt.stream",
+                            &json!({ "id": sid, "chunk": BASE64.encode(&chunk) }),
+                        );
+                    }
+                }
+                Ok(None) => {
+                    auth::emit_bridge_event(
+                        &app_handle,
+                        "yt.stream",
+                        &json!({ "id": sid, "end": true }),
+                    );
+                    break;
+                }
+                Err(e) => {
+                    auth::emit_bridge_event(
+                        &app_handle,
+                        "yt.stream",
+                        &json!({ "id": sid, "error": format!("{e}") }),
+                    );
+                    break;
+                }
+            }
+        }
+        stream_tasks().lock().unwrap().remove(&sid);
+    });
+
+    if let Some(prev) = stream_tasks().lock().unwrap().insert(stream_id, handle.abort_handle()) {
+        prev.abort();
+    }
+
+    Ok(json!({
+        "status": status,
+        "headers": res_headers,
         "url": final_url,
     }))
 }
@@ -221,6 +300,18 @@ async fn bridge_call(app: AppHandle, call: BridgeCall) -> BridgeResult {
             Ok(res) => ok(res),
             Err(e) => err(e),
         },
+        "yt.fetchStream" => match handle_http_fetch_stream(&app, call.params).await {
+            Ok(res) => ok(res),
+            Err(e) => err(e),
+        },
+        "yt.fetchAbort" => {
+            if let Some(id) = call.params.get("id").and_then(|v| v.as_str()) {
+                if let Some(handle) = stream_tasks().lock().unwrap().remove(id) {
+                    handle.abort();
+                }
+            }
+            ok(json!({}))
+        }
         "yt.authState" => ok(fetch_yt_auth_state(&app, client).await),
         "yt.signIn" => {
             let add_account = call.params.get("addAccount").and_then(|v| v.as_bool()).unwrap_or(false);

@@ -185,7 +185,7 @@ export class YouTubeEngine {
         // A refusal is handled by moving to the next client (onShakaError);
         // retrying it would only collect more 403s.
         failureCallback: (error: shaka.util.Error) => {
-          if (!isRefusal(error)) player.retryStreaming(RETRY_STREAMING_SECONDS);
+          if (!isRefusal(error) && !this.audio.paused) player.retryStreaming(RETRY_STREAMING_SECONDS);
         },
       },
     });

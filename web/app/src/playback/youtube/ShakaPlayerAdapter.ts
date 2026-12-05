@@ -12,7 +12,7 @@ import shaka from 'shaka-player/dist/shaka-player.compiled';
 
 import { FormatKeyUtils, type CacheManager, type RequestMetadataManager, isGoogleVideoURL } from 'googlevideo/utils';
 import { isTauriDesktop } from '@/extension/tauriBridge';
-import { bridgeYtFetch } from './innertube';
+import { bridgeYtFetchStream } from './innertube';
 
 import type { SabrFormat } from 'googlevideo/shared-types';
 
@@ -320,7 +320,7 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
         if (init.headers) {
           new Headers(init.headers).forEach((v, k) => (hdrs[k] = v));
         }
-        response = await bridgeYtFetch(new URL(uri), init.method ?? 'GET', hdrs, init.body, init.signal, false);
+        response = await bridgeYtFetchStream(new URL(uri), init.method ?? 'GET', hdrs, init.body, init.signal);
       }
       headersReceived(headersToGenericObject(response.headers));
 
