@@ -1,11 +1,12 @@
 import { ChevronLeft } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { PrefetchLink } from './PrefetchLink';
 
 /**
  * The page title row (report §1, `.header-nav`). A page inside another one
  * (Settings › Audio sources) names its parent above the title and links back.
  */
-export function PageHeader({ title, back }: { title: string; back?: { to: string; label: string } }) {
+export function PageHeader({ title, back, action }: { title: string; back?: { to: string; label: string }; action?: ReactNode }) {
   return (
     <div className="mx-(--body-gutter) pt-8">
       {back && (
@@ -17,7 +18,10 @@ export function PageHeader({ title, back }: { title: string; back?: { to: string
           {back.label}
         </PrefetchLink>
       )}
-      <h1 className="type-header-emphasized text-balance">{title}</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="type-header-emphasized text-balance">{title}</h1>
+        {action}
+      </div>
     </div>
   );
 }

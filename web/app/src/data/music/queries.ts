@@ -13,6 +13,7 @@ import { useYtAuth, ytAuthSnapshot } from '@/extension/useYtAuth';
 import { queryClient } from '@/lib/queryClient';
 import {
   addToPlaylist,
+  createPlaylist,
   fetchAlbum,
   fetchArtist,
   fetchBrowse,
@@ -266,6 +267,17 @@ export function useAddToPlaylist() {
     onSettled: (_data, _error, { playlistId }) => {
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', playlistId] });
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', `VL${playlistId.replace(/^VL/, '')}`] });
+    },
+  });
+}
+
+export function useCreatePlaylist() {
+  return useMutation({
+    mutationFn: ({ title, videoIds = [], description = '' }: { title: string; videoIds?: string[]; description?: string }) =>
+      createPlaylist(title, videoIds, description),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['music', 'library'] });
+      void queryClient.invalidateQueries({ queryKey: ['music', 'playlist-options'] });
     },
   });
 }

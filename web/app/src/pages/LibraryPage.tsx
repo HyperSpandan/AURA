@@ -1,6 +1,8 @@
-import { useEffect, useRef } from 'react';
-import { Navigate, useParams } from 'react-router';
+import { Plus } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Navigate, useNavigate, useParams } from 'react-router';
 import { PageHeader } from '@/components/PageHeader';
+import { CreatePlaylistModal } from '@/components/music/CreatePlaylistModal';
 import { CircleLockup, SquareLockup, VideoLockup } from '@/components/music/Lockups';
 import { EmptyState, LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
@@ -36,6 +38,8 @@ export default function LibraryPage() {
   const signedIn = useSignedIn();
   const spotifySignedIn = useSpotifySignedIn();
   const isPlaylists = section === 'playlists';
+  const navigate = useNavigate();
+  const [creating, setCreating] = useState(false);
   const spotifyPlaylists = useSpotifyPlaylists();
   const library = useLibrary(isLibrarySection(section) ? section : 'playlists');
   const loadMore = useLoadMore(
@@ -84,7 +88,26 @@ export default function LibraryPage() {
   const tracks = library.data.pages.flatMap((page) => page.data.tracks);
   return (
     <>
-      <PageHeader title={title} />
+      <PageHeader
+        title={title}
+        action={
+          isPlaylists && signedIn ? (
+            <button
+              type="button"
+              onClick={() => setCreating(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-key px-4 py-2 type-callout font-semibold text-white transition-opacity hover:opacity-90"
+            >
+              <Plus size={16} strokeWidth={2.2} />
+              New Playlist
+            </button>
+          ) : undefined
+        }
+      />
+      <CreatePlaylistModal
+        open={creating}
+        onClose={() => setCreating(false)}
+        onCreated={(playlistId) => navigate(`/playlist/VL${playlistId.replace(/^VL/, '')}`)}
+      />
       {!grid.length && !tracks.length && <EmptyState title="Nothing here yet" />}
       {grid.length > 0 && (
         <ul className={seeAllGrid} data-wide={grid.every((i) => i.wide) || undefined}>

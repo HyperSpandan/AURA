@@ -14,6 +14,7 @@ import {
   MessageSquareQuote,
   MoreHorizontal,
   Pin,
+  Plus,
   Radio,
   Share2,
   Trash2,
@@ -23,6 +24,7 @@ import {
 import { useCallback, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { Menu, MenuHeader, MenuItem, type MenuPlacement, MenuSeparator } from '@/components/Menu';
+import { CreatePlaylistModal } from '@/components/music/CreatePlaylistModal';
 import {
   useAddToPlaylist,
   useLikeStatus,
@@ -37,7 +39,17 @@ import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { albumHref, artistHref, formatDuration } from './links';
 
-function PlaylistChoices({ videoId, onDone, onBack }: { videoId: string; onDone: () => void; onBack: () => void }) {
+function PlaylistChoices({
+  videoId,
+  onDone,
+  onBack,
+  onCreateNew,
+}: {
+  videoId: string;
+  onDone: () => void;
+  onBack: () => void;
+  onCreateNew: () => void;
+}) {
   const options = usePlaylistOptions(videoId, true);
   const add = useAddToPlaylist();
   return (
@@ -47,6 +59,16 @@ function PlaylistChoices({ videoId, onDone, onBack }: { videoId: string; onDone:
       </MenuItem>
       <MenuSeparator />
       <MenuHeader>Add to Playlist</MenuHeader>
+      <MenuItem
+        icon={<Plus size={14} />}
+        onSelect={() => {
+          onDone();
+          onCreateNew();
+        }}
+      >
+        New Playlist…
+      </MenuItem>
+      <MenuSeparator />
       {options.isPending && (
         <MenuItem disabled onSelect={() => {}}>
           Loading…
@@ -139,7 +161,7 @@ function AccountItems({ track, onClose, onPlaylists }: { track: Track; onClose: 
   );
 }
 
-function TrackMenuItems({ track, onClose }: { track: Track; onClose: () => void }) {
+function TrackMenuItems({ track, onClose, onCreateNew }: { track: Track; onClose: () => void; onCreateNew: () => void }) {
   const [view, setView] = useState<'main' | 'playlists' | 'details'>('main');
   const [copied, setCopied] = useState(false);
   const isDownloaded = useDownloads((s) => s.isDownloaded(track.videoId));
@@ -152,7 +174,7 @@ function TrackMenuItems({ track, onClose }: { track: Track; onClose: () => void 
   const togglePin = usePinnedStore((s) => s.togglePin);
 
   if (view === 'playlists') {
-    return <PlaylistChoices videoId={track.videoId} onDone={onClose} onBack={() => setView('main')} />;
+    return <PlaylistChoices videoId={track.videoId} onDone={onClose} onBack={() => setView('main')} onCreateNew={onCreateNew} />;
   }
 
   if (view === 'details') {
@@ -372,6 +394,7 @@ export function TrackMenu({
   placement?: MenuPlacement;
 }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [creating, setCreating] = useState(false);
   const close = useCallback(() => setAnchor(null), []);
   return (
     <>
@@ -391,9 +414,14 @@ export function TrackMenu({
       </button>
       {anchor && (
         <Menu anchor={anchor} placement={placement} onClose={close} label={track.title}>
-          <TrackMenuItems track={track} onClose={close} />
+          <TrackMenuItems track={track} onClose={close} onCreateNew={() => setCreating(true)} />
         </Menu>
       )}
+      <CreatePlaylistModal
+        open={creating}
+        initialVideoIds={track.videoId ? [track.videoId] : []}
+        onClose={() => setCreating(false)}
+      />
     </>
   );
 }

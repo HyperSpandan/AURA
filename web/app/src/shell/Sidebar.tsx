@@ -1,7 +1,9 @@
-import { ArrowUpRight, Library as LibraryIcon, ListMusic, PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react';
-import { useEffect } from 'react';
+import { ArrowUpRight, Library as LibraryIcon, ListMusic, PanelLeftClose, PanelLeftOpen, Plus, Settings } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router';
 import { SiSpotify } from 'react-icons/si';
 import { PrefetchLink, PrefetchNavLink } from '@/components/PrefetchLink';
+import { CreatePlaylistModal } from '@/components/music/CreatePlaylistModal';
 import { LogoMark } from '@/components/icons/LogoMark';
 import {
   AllPlaylistsIcon,
@@ -70,6 +72,8 @@ function NavList({ items, onNavigate }: { items: NavItem[]; onNavigate: () => vo
 /** Playlists (report §1), once YouTube requests are made as the user. */
 function PlaylistsNav({ onNavigate }: { onNavigate: () => void }) {
   const playlists = useLibraryPlaylists();
+  const navigate = useNavigate();
+  const [creating, setCreating] = useState(false);
   return (
     <>
       <h2 className={sectionHeader}>Playlists</h2>
@@ -79,6 +83,19 @@ function PlaylistsNav({ onNavigate }: { onNavigate: () => void }) {
             <AllPlaylistsIcon size={24} className={icon} />
             <span className={navLabel}>{LIBRARY_SECTIONS.playlists.title}</span>
           </PrefetchNavLink>
+        </li>
+        <li className="ot-side-extra">
+          <button
+            type="button"
+            className={`${item} w-full text-left`}
+            onClick={() => setCreating(true)}
+            title={tip('New Playlist')}
+          >
+            <span className={icon}>
+              <Plus size={17} strokeWidth={2} />
+            </span>
+            <span className={navLabel}>New Playlist</span>
+          </button>
         </li>
         {playlists.data?.map((playlist) => (
           // Each playlist's glyph is the same one, so the folded rail leaves them out.
@@ -92,6 +109,14 @@ function PlaylistsNav({ onNavigate }: { onNavigate: () => void }) {
           </li>
         ))}
       </ul>
+      <CreatePlaylistModal
+        open={creating}
+        onClose={() => setCreating(false)}
+        onCreated={(playlistId) => {
+          onNavigate();
+          navigate(`/playlist/VL${playlistId.replace(/^VL/, '')}`);
+        }}
+      />
     </>
   );
 }
