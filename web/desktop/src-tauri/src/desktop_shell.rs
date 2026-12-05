@@ -90,6 +90,26 @@ pub fn restore_window_state(app: &AppHandle) {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn is_alt_f4_pressed() -> bool {
+    const VK_MENU: i32 = 0x12;
+    const VK_F4: i32 = 0x73;
+    unsafe extern "system" {
+        fn GetAsyncKeyState(v_key: i32) -> i16;
+        fn GetKeyState(n_virt_key: i32) -> i16;
+    }
+    unsafe {
+        let alt = GetAsyncKeyState(VK_MENU) < 0 || GetKeyState(VK_MENU) < 0;
+        let f4 = GetAsyncKeyState(VK_F4) < 0 || GetKeyState(VK_F4) < 0;
+        alt && f4
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_alt_f4_pressed() -> bool {
+    false
+}
+
 pub fn handle_window_event(app: &AppHandle, label: &str, event: &WindowEvent) {
     if label != "main" {
         return;
@@ -130,9 +150,13 @@ pub fn handle_window_event(app: &AppHandle, label: &str, event: &WindowEvent) {
             store.save();
         }
         WindowEvent::CloseRequested { api, .. } => {
-            api.prevent_close();
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.hide();
+            if is_alt_f4_pressed() {
+                app.exit(0);
+            } else {
+                api.prevent_close();
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
             }
         }
         _ => {}
