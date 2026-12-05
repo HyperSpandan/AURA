@@ -161,20 +161,64 @@ function setVideoIdOf(n: YTNodes.MusicResponsiveListItem): string | null {
   return null;
 }
 
+const NON_TRACK_TYPES = new Set(['album', 'playlist', 'artist', 'library_artist', 'podcast_show']);
+
+function parseDurationSec(raw: string): number | null {
+  const m = raw.trim().match(/^(?:(\d+):)?(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  return (Number(m[1] ?? 0) * 3600) + (Number(m[2]) * 60) + Number(m[3]);
+}
+
+function fallbackArtists(n: YTNodes.MusicResponsiveListItem): ArtistRef[] {
+  const runs = n.flex_columns?.[1]?.title?.runs;
+  if (!Array.isArray(runs)) return [];
+  const out: ArtistRef[] = [];
+  for (const r of runs as Array<{ text?: string; endpoint?: { payload?: { browseId?: string } } }>) {
+    const t = (r.text ?? '').trim();
+    if (!t || t === '•' || t === ',' || t === '&') continue;
+    if (/^\d+(?::\d{2})+$/.test(t) || /\b(plays|views)\b/i.test(t)) break;
+    const browseId = r.endpoint?.payload?.browseId;
+    if (browseId?.startsWith('MPREb_')) break;
+    out.push({ name: t, id: browseId ?? null });
+  }
+  return out;
+}
+
 export function mapTrack(node: unknown): Track | null {
   const n = node as YTNodes.MusicResponsiveListItem;
-  if ((n as unknown as AnyNode)?.type !== 'MusicResponsiveListItem' || !n.id) return null;
-  if (n.item_type && n.item_type !== 'song' && n.item_type !== 'video') return null;
+  if ((n as unknown as AnyNode)?.type !== 'MusicResponsiveListItem') return null;
+  if (n.item_type && NON_TRACK_TYPES.has(n.item_type)) return null;
+  const videoId =
+    n.id ||
+    (n as { playlist_item_data?: { video_id?: string } }).playlist_item_data?.video_id ||
+    (n.overlay as { content?: { endpoint?: { payload?: { videoId?: string } } } } | undefined)?.content?.endpoint?.payload?.videoId ||
+    (n.endpoint as { payload?: { videoId?: string } } | undefined)?.payload?.videoId ||
+    (n.flex_columns?.[0]?.title?.runs?.[0] as { endpoint?: { payload?: { videoId?: string } } } | undefined)?.endpoint?.payload?.videoId;
+  if (!videoId) return null;
   const index = Number.parseInt(text(n.index), 10);
   const plays = n.flex_columns
     ?.map((c) => text(c.title))
     .find((t) => /\b(plays|views)$/i.test(t));
+  const parsedArtists = artistsOf(n.artists ?? n.authors);
+  const artists = parsedArtists.length > 0 ? parsedArtists : fallbackArtists(n);
+  const durationSec =
+    n.duration?.seconds ??
+    parseDurationSec(text(n.fixed_columns?.[0]?.title)) ??
+    (() => {
+      const runs = n.flex_columns?.[1]?.title?.runs;
+      if (!Array.isArray(runs)) return null;
+      for (const r of runs) {
+        const sec = parseDurationSec(r.text ?? '');
+        if (sec !== null) return sec;
+      }
+      return null;
+    })();
   return {
-    videoId: n.id,
-    title: n.title ?? '',
-    artists: artistsOf(n.artists ?? n.authors),
+    videoId,
+    title: n.title || text(n.flex_columns?.[0]?.title),
+    artists,
     album: n.album ? { name: n.album.name, id: n.album.id ?? null } : null,
-    durationSec: n.duration?.seconds ?? null,
+    durationSec,
     explicit: explicitOf(n.badges),
     thumbnail: thumbnailOf(n),
     index: Number.isFinite(index) ? index : null,

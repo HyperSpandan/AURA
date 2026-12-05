@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { YTMusic } from 'youtubei.js';
-import { mapAlbum, mapArtist, mapCategories, mapHome, mapPlaylist, mapSearch, mapShelves, mapSuggestions } from './mappers';
+import { mapAlbum, mapArtist, mapCategories, mapHome, mapPlaylist, mapSearch, mapShelves, mapSuggestions, mapTrack } from './mappers';
 
 // Real responses captured by web/scripts/capture-fixtures.mjs (prompt §0:
 // parsers are tested against what YouTube actually sends). YouTube.js parses
@@ -128,5 +128,24 @@ describe('categories', () => {
     expect(tile.title).not.toBe('');
     expect(tile.color).toMatch(/^rgb\(/);
     expect(tile.link.browseId).toBe('FEmusic_moods_and_genres_category');
+  });
+
+  it('keeps playlist tracks whose item_type fell back to endpoint/unknown', () => {
+    const track = mapTrack({
+      type: 'MusicResponsiveListItem',
+      item_type: 'endpoint',
+      playlist_item_data: { video_id: 'abc123', playlist_set_video_id: 'set-1' },
+      flex_columns: [
+        { title: { text: 'Fallback Song', runs: [{ text: 'Fallback Song' }] } },
+        { title: { text: 'Artist Name • 3:45', runs: [{ text: 'Artist Name', endpoint: { payload: { browseId: 'UC123' } } }, { text: ' • ' }, { text: '3:45' }] } },
+      ],
+      fixed_columns: [{ title: { text: '3:45' } }],
+    });
+    expect(track).not.toBeNull();
+    expect(track?.videoId).toBe('abc123');
+    expect(track?.title).toBe('Fallback Song');
+    expect(track?.artists).toEqual([{ name: 'Artist Name', id: 'UC123' }]);
+    expect(track?.durationSec).toBe(225);
+    expect(track?.setVideoId).toBe('set-1');
   });
 });
