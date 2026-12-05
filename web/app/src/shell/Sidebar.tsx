@@ -69,6 +69,24 @@ function NavList({ items, onNavigate }: { items: NavItem[]; onNavigate: () => vo
   );
 }
 
+function detectAppLink(): { label: string; href: string } {
+  if (isTauriDesktop()) {
+    return { label: 'Get the Android app', href: config.androidAppUrl };
+  }
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const plat = typeof navigator !== 'undefined'
+    ? ((navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ?? navigator.platform ?? '')
+    : '';
+  if (/Android/i.test(ua)) return { label: 'Get the Android app', href: config.androidAppUrl };
+  if (/iPhone|iPad|iPod/i.test(ua) || (/Mac/i.test(plat) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1)) {
+    return { label: 'Get the iOS app', href: 'https://hyperspandan.github.io/AURA/#install' };
+  }
+  if (/Win/i.test(plat) || /Windows/i.test(ua)) return { label: 'Get the Windows app', href: config.androidAppUrl };
+  if (/Mac|Darwin/i.test(plat) || /Mac OS/i.test(ua)) return { label: 'Get the macOS app', href: config.androidAppUrl };
+  if (/Linux/i.test(plat) || /Linux/i.test(ua)) return { label: 'Get the Linux app', href: config.androidAppUrl };
+  return { label: 'Get the app', href: config.androidAppUrl };
+}
+
 /** Playlists (report §1), once YouTube requests are made as the user. */
 function PlaylistsNav({ onNavigate }: { onNavigate: () => void }) {
   const playlists = useLibraryPlaylists();
@@ -167,6 +185,7 @@ export function Sidebar() {
     else delete document.documentElement.dataset.sidebar;
   }, [folded]);
 
+  const appLink = detectAppLink();
   return (
     <>
       {isMacDesktop() && <div className="fixed top-0 left-0 w-(--web-navigation-width) z-(--z-web-chrome) h-9" data-tauri-drag-region />}
@@ -218,8 +237,8 @@ export function Sidebar() {
           <div className="ot-side-foot flex flex-col gap-1.5 pt-1">
             <div className={`flex items-center ${folded ? 'justify-center' : 'justify-between'}`}>
               {!folded && (
-                <a className="ot-side-android inline-flex items-center gap-1 ps-1 type-callout text-primary hover:underline" href={config.androidAppUrl} target="_blank" rel="noreferrer">
-                  <span>Get the Android app</span>
+                <a className="ot-side-android inline-flex items-center gap-1 ps-1 type-callout text-primary hover:underline" href={appLink.href} target="_blank" rel="noreferrer">
+                  <span>{appLink.label}</span>
                   <ArrowUpRight size={14} strokeWidth={2} />
                 </a>
               )}
