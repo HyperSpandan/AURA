@@ -301,7 +301,22 @@ pub async fn fetch_yt_auth_state(app: &AppHandle, client: &reqwest::Client) -> V
     })
 }
 
+#[cfg(not(target_os = "windows"))]
 const SIGNIN_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+
+fn apply_signin_user_agent<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        builder.user_agent(SIGNIN_USER_AGENT)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // Keep WebView2's native Edge/Chromium User-Agent so Sec-CH-UA and navigator.platform match on Windows.
+        builder
+    }
+}
 
 pub fn open_yt_signin(app: AppHandle, client: reqwest::Client, add_account: bool) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window("yt-signin") {
@@ -318,12 +333,13 @@ pub fn open_yt_signin(app: AppHandle, client: reqwest::Client, add_account: bool
             .parse()
             .map_err(|e| format!("{e}"))?,
     );
-    let win = WebviewWindowBuilder::new(&app, "yt-signin", url)
-        .title("Sign in to YouTube Music")
-        .user_agent(SIGNIN_USER_AGENT)
-        .inner_size(520.0, 720.0)
-        .build()
-        .map_err(|e| format!("Failed to open sign-in window: {e}"))?;
+    let win = apply_signin_user_agent(
+        WebviewWindowBuilder::new(&app, "yt-signin", url)
+            .title("Sign in to YouTube Music")
+            .inner_size(520.0, 720.0),
+    )
+    .build()
+    .map_err(|e| format!("Failed to open sign-in window: {e}"))?;
 
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -520,12 +536,13 @@ pub fn open_spotify_signin(app: AppHandle, client: reqwest::Client) -> Result<()
             .parse()
             .map_err(|e| format!("{e}"))?,
     );
-    let win = WebviewWindowBuilder::new(&app, "spotify-signin", url)
-        .title("Sign in to Spotify")
-        .user_agent(SIGNIN_USER_AGENT)
-        .inner_size(520.0, 720.0)
-        .build()
-        .map_err(|e| format!("Failed to open Spotify sign-in window: {e}"))?;
+    let win = apply_signin_user_agent(
+        WebviewWindowBuilder::new(&app, "spotify-signin", url)
+            .title("Sign in to Spotify")
+            .inner_size(520.0, 720.0),
+    )
+    .build()
+    .map_err(|e| format!("Failed to open Spotify sign-in window: {e}"))?;
 
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
