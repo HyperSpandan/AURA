@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, Library as LibraryIcon, ListMusic, PanelLeftClose, PanelLeftOpen, Plus, Settings } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
@@ -69,22 +70,71 @@ function NavList({ items, onNavigate }: { items: NavItem[]; onNavigate: () => vo
   );
 }
 
-function detectAppLink(): { label: string; href: string } {
-  if (isTauriDesktop()) {
-    return { label: 'Get the Android app', href: config.androidAppUrl };
-  }
+type DeviceOs = 'android' | 'ios' | 'windows' | 'macos' | 'linux';
+
+function detectDeviceOs(): DeviceOs {
+  if (isTauriDesktop()) return 'android';
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
   const plat = typeof navigator !== 'undefined'
     ? ((navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ?? navigator.platform ?? '')
     : '';
-  if (/Android/i.test(ua)) return { label: 'Get the Android app', href: config.androidAppUrl };
+  if (/Android/i.test(ua)) return 'android';
   if (/iPhone|iPad|iPod/i.test(ua) || (/Mac/i.test(plat) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1)) {
-    return { label: 'Get the iOS app', href: 'https://hyperspandan.github.io/AURA/#install' };
+    return 'ios';
   }
-  if (/Win/i.test(plat) || /Windows/i.test(ua)) return { label: 'Get the Windows app', href: config.androidAppUrl };
-  if (/Mac|Darwin/i.test(plat) || /Mac OS/i.test(ua)) return { label: 'Get the macOS app', href: config.androidAppUrl };
-  if (/Linux/i.test(plat) || /Linux/i.test(ua)) return { label: 'Get the Linux app', href: config.androidAppUrl };
-  return { label: 'Get the app', href: config.androidAppUrl };
+  if (/Win/i.test(plat) || /Windows/i.test(ua)) return 'windows';
+  if (/Mac|Darwin/i.test(plat) || /Mac OS/i.test(ua)) return 'macos';
+  if (/Linux/i.test(plat) || /Linux/i.test(ua)) return 'linux';
+  return 'android';
+}
+
+const APP_LINK_LABELS: Record<DeviceOs, string> = {
+  android: 'Get the Android app',
+  ios: 'Get the iOS app',
+  windows: 'Get the Windows app',
+  macos: 'Get the macOS app',
+  linux: 'Get the Linux app',
+};
+
+interface ReleaseAsset {
+  name: string;
+  browser_download_url: string;
+}
+
+function pickAssetUrl(assets: ReleaseAsset[], os: DeviceOs): string | null {
+  if (os === 'windows') {
+    return (assets.find((a) => /windows.*\.(exe|msi)$/i.test(a.name)) ?? assets.find((a) => /-setup\.exe$/i.test(a.name)))?.browser_download_url ?? null;
+  }
+  if (os === 'macos') {
+    return (assets.find((a) => /macos.*\.dmg$/i.test(a.name)) ?? assets.find((a) => /\.dmg$/i.test(a.name)))?.browser_download_url ?? null;
+  }
+  if (os === 'linux') {
+    return (assets.find((a) => /linux.*\.(AppImage|deb)$/i.test(a.name)) ?? assets.find((a) => /\.AppImage$/i.test(a.name)))?.browser_download_url ?? null;
+  }
+  if (os === 'android') {
+    const apks = assets.filter((a) => /\.apk$/i.test(a.name));
+    return (apks.find((a) => /arm64|universal/i.test(a.name)) ?? apks[0])?.browser_download_url ?? null;
+  }
+  return null;
+}
+
+function useAppDownloadLink(): { label: string; href: string } {
+  const os = detectDeviceOs();
+  const label = APP_LINK_LABELS[os];
+  const { data: directUrl } = useQuery({
+    queryKey: ['aura', 'latest-release-asset', os],
+    enabled: os !== 'ios',
+    staleTime: 60 * 60 * 1000,
+    retry: false,
+    queryFn: async () => {
+      const res = await fetch('https://api.github.com/repos/HyperSpandan/AURA/releases/latest');
+      if (!res.ok) return null;
+      const rel = (await res.json()) as { assets?: ReleaseAsset[] };
+      return Array.isArray(rel.assets) ? pickAssetUrl(rel.assets, os) : null;
+    },
+  });
+  if (os === 'ios') return { label, href: 'https://hyperspandan.github.io/AURA/#install' };
+  return { label, href: directUrl ?? config.androidAppUrl };
 }
 
 /** Playlists (report §1), once YouTube requests are made as the user. */
@@ -185,7 +235,7 @@ export function Sidebar() {
     else delete document.documentElement.dataset.sidebar;
   }, [folded]);
 
-  const appLink = detectAppLink();
+  const appLink = useAppDownloadLink();
   return (
     <>
       {isMacDesktop() && <div className="fixed top-0 left-0 w-(--web-navigation-width) z-(--z-web-chrome) h-9" data-tauri-drag-region />}
