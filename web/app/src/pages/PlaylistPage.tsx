@@ -1,12 +1,14 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useParams } from 'react-router';
 import { DetailHeader } from '@/components/music/DetailHeader';
+import { EditPlaylistModal } from '@/components/music/EditPlaylistModal';
 import { PlaylistMenu } from '@/components/music/PlaylistMenu';
 import { playList, shuffleList } from '@/components/music/play';
 import { LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
 import { LIKED_MUSIC_PLAYLIST } from '@/data/music/library';
-import { useMoveInPlaylist, usePlaylist, useYouTubeReady } from '@/data/music/queries';
+import { usePlaylistCovers } from '@/data/music/playlistCovers';
+import { useMoveInPlaylist, usePlaylist, useSignedIn, useYouTubeReady } from '@/data/music/queries';
 import { LIKED_ID } from '@/data/spotify/api';
 import { useSpotifyRows } from '@/data/spotify/queries';
 import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
@@ -20,13 +22,16 @@ export default function PlaylistPage() {
   const id = decodeURIComponent(useParams().id ?? '');
   const isLikedPage = id === LIKED_MUSIC_PLAYLIST;
   const [reordering, setReordering] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const signedIn = useSignedIn();
+  const customCover = usePlaylistCovers((s) => s.covers[id.replace(/^VL/, '')] ?? null);
   const moveInPlaylist = useMoveInPlaylist();
   const spotifySignedIn = useSpotifySignedIn();
   const spotifyRows = useSpotifyRows(isLikedPage && spotifySignedIn ? LIKED_ID : '');
   const { missing } = useYouTubeReady();
   const playlist = usePlaylist(id);
   const header = playlist.data?.pages[0]?.header ?? null;
-  usePageTint(useArtworkColor(header?.thumbnail));
+  usePageTint(useArtworkColor(customCover ?? header?.thumbnail));
 
   const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = playlist;
   const onNearEnd = useCallback(() => {
@@ -50,12 +55,13 @@ export default function PlaylistPage() {
 
   const headerInfo = useMemo(() => {
     if (!header) return null;
-    if (!isLikedPage || !spotifySignedIn) return header;
+    const withCover = customCover ? { ...header, thumbnail: customCover } : header;
+    if (!isLikedPage || !spotifySignedIn) return withCover;
     return {
-      ...header,
+      ...withCover,
       meta: `${tracks.length} songs${spotifyRows.matching > 0 ? ` • matching ${spotifyRows.matching} from Spotify…` : ''}`,
     };
-  }, [header, isLikedPage, spotifySignedIn, tracks.length, spotifyRows.matching]);
+  }, [header, customCover, isLikedPage, spotifySignedIn, tracks.length, spotifyRows.matching]);
 
   if (missing) return <NeedsExtension />;
   if (playlist.isError && !playlist.data) return <LoadError error={playlist.error} onRetry={() => void playlist.refetch()} />;
@@ -95,8 +101,17 @@ export default function PlaylistPage() {
             thumbnail={headerInfo.thumbnail}
             library={headerInfo.library}
             onReorder={canReorder ? () => setReordering((v) => !v) : undefined}
+            onEdit={!isLikedPage ? () => setEditing(true) : undefined}
           />
         }
+      />
+      <EditPlaylistModal
+        open={editing}
+        playlistId={id}
+        currentTitle={headerInfo.title}
+        defaultCover={header?.thumbnail ?? null}
+        canRename={!isLikedPage && signedIn}
+        onClose={() => setEditing(false)}
       />
       {reordering && canReorder && (
         <div className="mx-(--body-gutter) mb-3 flex items-center justify-between rounded-lg border border-white/10 bg-white/5 px-4 py-2.5 text-sm text-secondary">

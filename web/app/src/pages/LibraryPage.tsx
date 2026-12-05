@@ -7,6 +7,7 @@ import { CircleLockup, SquareLockup, VideoLockup } from '@/components/music/Lock
 import { EmptyState, LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
 import { isLibrarySection, LIBRARY_SECTIONS, LIKED_MUSIC_PLAYLIST } from '@/data/music/library';
+import { usePlaylistCovers } from '@/data/music/playlistCovers';
 import { useLibrary, useSignedIn, useYouTubeReady } from '@/data/music/queries';
 import { LIKED_ID } from '@/data/spotify/api';
 import { useSpotifyPlaylists } from '@/data/spotify/queries';
@@ -40,6 +41,7 @@ export default function LibraryPage() {
   const isPlaylists = section === 'playlists';
   const navigate = useNavigate();
   const [creating, setCreating] = useState(false);
+  const customCovers = usePlaylistCovers((s) => s.covers);
   const spotifyPlaylists = useSpotifyPlaylists();
   const library = useLibrary(isLibrarySection(section) ? section : 'playlists');
   const loadMore = useLoadMore(
@@ -66,7 +68,13 @@ export default function LibraryPage() {
   if (library.isError && !library.data) return <LoadError error={library.error} onRetry={() => void library.refetch()} />;
   if (!library.data) return <PlainSkeleton />;
 
-  const ytGrid = library.data.pages.flatMap((page) => page.data.grid);
+  const ytGrid = library.data.pages
+    .flatMap((page) => page.data.grid)
+    .map((item) => {
+      if (item.kind !== 'playlist') return item;
+      const custom = customCovers[item.id.replace(/^VL/, '')];
+      return custom ? { ...item, thumbnail: custom } : item;
+    });
   const spotifyGrid =
     isPlaylists && spotifySignedIn && spotifyPlaylists.data
       ? spotifyPlaylists.data

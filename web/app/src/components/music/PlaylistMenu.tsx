@@ -7,6 +7,7 @@ import {
   ListStart,
   Loader2,
   MoreHorizontal,
+  Pencil,
   Pin,
   Plus,
   Share2,
@@ -31,6 +32,7 @@ export interface PlaylistMenuProps {
   className?: string;
   placement?: MenuPlacement;
   onReorder?: () => void;
+  onEdit?: () => void;
 }
 
 export function PlaylistMenu({
@@ -42,6 +44,7 @@ export function PlaylistMenu({
   className,
   placement,
   onReorder,
+  onEdit,
 }: PlaylistMenuProps) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [copied, setCopied] = useState(false);
@@ -201,6 +204,20 @@ export function PlaylistMenu({
                   Reorder songs
                 </MenuItem>
               )}
+              <MenuSeparator />
+            </>
+          )}
+          {onEdit && (
+            <>
+              <MenuItem
+                icon={<Pencil size={15} />}
+                onSelect={() => {
+                  close();
+                  onEdit();
+                }}
+              >
+                Edit playlist
+              </MenuItem>
               <MenuSeparator />
             </>
           )}

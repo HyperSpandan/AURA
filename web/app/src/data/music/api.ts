@@ -303,6 +303,15 @@ export async function addToPlaylist(playlistId: string, videoId: string): Promis
   });
 }
 
+export async function renamePlaylist(playlistId: string, title: string): Promise<void> {
+  const yt = await getSignedInnertube();
+  await yt.actions.execute('/browse/edit_playlist', {
+    playlistId: playlistId.replace(/^VL/, ''),
+    actions: [{ action: 'ACTION_SET_PLAYLIST_NAME', playlistName: title }],
+    client: 'YTMUSIC',
+  });
+}
+
 export async function moveInPlaylist(
   playlistId: string,
   setVideoId: string,

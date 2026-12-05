@@ -28,6 +28,7 @@ import {
   moveInPlaylist,
   fetchSearch,
   fetchSuggestions,
+  renamePlaylist,
   setListSaved,
   setTrackLiked,
   type LikeStatus,
@@ -276,6 +277,31 @@ export function useCreatePlaylist() {
     mutationFn: ({ title, videoIds = [], description = '' }: { title: string; videoIds?: string[]; description?: string }) =>
       createPlaylist(title, videoIds, description),
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['music', 'library'] });
+      void queryClient.invalidateQueries({ queryKey: ['music', 'playlist-options'] });
+    },
+  });
+}
+
+export function useRenamePlaylist() {
+  return useMutation({
+    mutationFn: ({ playlistId, title }: { playlistId: string; title: string }) => renamePlaylist(playlistId, title),
+    onSuccess: (_data, { playlistId, title }) => {
+      const bare = playlistId.replace(/^VL/, '');
+      for (const key of [
+        ['music', 'playlist', playlistId],
+        ['music', 'playlist', bare],
+        ['music', 'playlist', `VL${bare}`],
+      ]) {
+        queryClient.setQueryData<InfiniteData<PlaylistChunk>>(key, (old) =>
+          old
+            ? {
+                ...old,
+                pages: old.pages.map((p, i) => (i === 0 && p.header ? { ...p, header: { ...p.header, title } } : p)),
+              }
+            : old,
+        );
+      }
       void queryClient.invalidateQueries({ queryKey: ['music', 'library'] });
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist-options'] });
     },
