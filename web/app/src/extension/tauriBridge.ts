@@ -57,6 +57,30 @@ function wireExternalLinks(bridge: Bridge): void {
   };
 }
 
+let loopbackPort: number | null = null;
+
+export function getLoopbackPort(): number | null {
+  return loopbackPort;
+}
+
+export async function registerDesktopStreamProxy(
+  url: string,
+  headers: Record<string, string> = {},
+): Promise<string | null> {
+  const internals = tauriInternals();
+  if (!internals || loopbackPort == null) return null;
+  try {
+    const res = await internals.invoke<RustBridgeResult>('bridge_call', {
+      call: { method: 'yt.registerProxy', params: { url, headers } },
+    });
+    if (!res.ok) return null;
+    const proxied = (res.result as { url?: string } | undefined)?.url;
+    return typeof proxied === 'string' && proxied.startsWith('http://127.0.0.1:') ? proxied : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function detectTauriBridge(): Promise<DetectedExtension | null> {
   const internals = tauriInternals();
   if (!internals) return null;
@@ -136,7 +160,10 @@ export async function detectTauriBridge(): Promise<DetectedExtension | null> {
 
   try {
     wireExternalLinks(bridge);
-    const raw = await bridge.call('ping', {});
+    const raw = (await bridge.call('ping', {})) as ResultOf<'ping'> & { loopbackPort?: number };
+    if (typeof raw?.loopbackPort === 'number' && raw.loopbackPort > 0) {
+      loopbackPort = raw.loopbackPort;
+    }
     const info: ResultOf<'ping'> = {
       version: raw?.version ?? '2.0.0',
       protocol: raw?.protocol ?? 1,

@@ -201,16 +201,19 @@ export async function playerRequest(
   reloadPlaybackContext?: unknown,
 ): Promise<ApiResponse> {
   const poToken = await playerRequestToken(yt, client);
+  const useCipherContext = usesWebPo(client) || reloadPlaybackContext !== undefined;
   return yt.actions.execute('/player', {
     ...(poToken && { serviceIntegrityDimensions: { poToken } }),
     videoId,
     contentCheckOk: true,
     racyCheckOk: true,
     client,
-    playbackContext: {
-      contentPlaybackContext: { signatureTimestamp: yt.session.player?.signature_timestamp },
-      ...(reloadPlaybackContext !== undefined && { reloadPlaybackContext }),
-    },
+    ...(useCipherContext && {
+      playbackContext: {
+        contentPlaybackContext: { signatureTimestamp: yt.session.player?.signature_timestamp },
+        ...(reloadPlaybackContext !== undefined && { reloadPlaybackContext }),
+      },
+    }),
   });
 }
 

@@ -2,6 +2,7 @@ mod auth;
 mod desktop_shell;
 mod discord;
 mod offline;
+mod stream_proxy;
 
 use auth::{
     fetch_spotify_auth_state, fetch_yt_auth_state, open_spotify_signin, open_yt_signin,
@@ -18,6 +19,7 @@ use tauri::{AppHandle, Manager};
 
 static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 static STREAM_TASKS: OnceLock<Mutex<HashMap<String, tokio::task::AbortHandle>>> = OnceLock::new();
+static LOOPBACK_SERVER: OnceLock<stream_proxy::LocalLoopbackStreamServer> = OnceLock::new();
 
 fn stream_tasks() -> &'static Mutex<HashMap<String, tokio::task::AbortHandle>> {
     STREAM_TASKS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -108,11 +110,31 @@ fn build_http_request(app: &AppHandle, req: HttpRequestParams) -> Result<reqwest
             header_map.insert("referer", HeaderValue::from_static("https://www.youtube.com/"));
         }
     }
-    if (req.url.contains("youtube.com") || req.url.contains("googlevideo.com")) && !header_map.contains_key("user-agent") {
+    if req.url.contains("googlevideo.com/") && req.url.contains("c=VISIONOS") {
+        header_map.remove("origin");
+        header_map.remove("referer");
         header_map.insert(
             "user-agent",
-            HeaderValue::from_static("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+            HeaderValue::from_static("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"),
         );
+        header_map.insert("x-youtube-client-name", HeaderValue::from_static("101"));
+        header_map.insert("x-youtube-client-version", HeaderValue::from_static("0.1"));
+    } else if (req.url.contains("youtube.com") || req.url.contains("googlevideo.com")) && !header_map.contains_key("user-agent") {
+        let is_visionos_player = req.url.contains("www.youtube.com/youtubei/v1/player")
+            && req.body.as_deref().is_some_and(|b| b.contains("\"VISIONOS\""));
+        if is_visionos_player {
+            header_map.insert(
+                "user-agent",
+                HeaderValue::from_static("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"),
+            );
+            header_map.insert("x-youtube-client-name", HeaderValue::from_static("101"));
+            header_map.insert("x-youtube-client-version", HeaderValue::from_static("0.1"));
+        } else {
+            header_map.insert(
+                "user-agent",
+                HeaderValue::from_static("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+            );
+        }
     }
     if req.auth && req.url.contains("youtube.com") {
         let session = app.state::<SessionState>();
@@ -322,8 +344,27 @@ async fn bridge_call(app: AppHandle, call: BridgeCall) -> BridgeResult {
             "browser": "unknown",
             "capabilities": ["yt", "yt.auth", "addon", "lyrics", "spotify", "discord"],
             "desktop": true,
-            "platform": std::env::consts::OS
+            "platform": std::env::consts::OS,
+            "loopbackPort": LOOPBACK_SERVER.get().map(|s| s.port())
         })),
+        "yt.registerProxy" => {
+            let Some(server) = LOOPBACK_SERVER.get() else {
+                return err("Loopback stream proxy not available".to_string());
+            };
+            let url = call.params.get("url").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            if !url.starts_with("https://") && !url.starts_with("http://") {
+                return err("Invalid stream URL for proxy".to_string());
+            }
+            let mut headers = HashMap::new();
+            if let Some(obj) = call.params.get("headers").and_then(|v| v.as_object()) {
+                for (k, v) in obj {
+                    if let Some(s) = v.as_str() {
+                        headers.insert(k.clone(), s.to_string());
+                    }
+                }
+            }
+            ok(json!({ "url": server.register(url, headers) }))
+        }
         "yt.fetch" | "addon.fetch" | "lyrics.fetch" => match handle_http_fetch(&app, call.params).await {
             Ok(res) => ok(res),
             Err(e) => err(e),
@@ -463,6 +504,9 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
+            if let Ok(server) = tauri::async_runtime::block_on(stream_proxy::LocalLoopbackStreamServer::start()) {
+                let _ = LOOPBACK_SERVER.set(server);
+            }
             if app.config().plugins.0.contains_key("updater") {
                 let _ = app.handle().plugin(tauri_plugin_updater::Builder::new().build());
             }

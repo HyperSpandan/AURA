@@ -11,7 +11,7 @@
 import shaka from 'shaka-player/dist/shaka-player.compiled';
 
 import { FormatKeyUtils, type CacheManager, type RequestMetadataManager, isGoogleVideoURL } from 'googlevideo/utils';
-import { isTauriDesktop } from '@/extension/tauriBridge';
+import { isTauriDesktop, registerDesktopStreamProxy } from '@/extension/tauriBridge';
 import { bridgeYtFetchStream } from './innertube';
 
 import type { SabrFormat } from 'googlevideo/shared-types';
@@ -45,6 +45,7 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
   private requestMetadataManager?: RequestMetadataManager;
   private cacheManager?: CacheManager;
   private abortController?: AbortController;
+  private desktopProxyCache = new Map<string, string>();
 
   private requestFilter?: (type: shaka.net.NetworkingEngine.RequestType, request: shaka.extern.Request, context?: shaka.extern.RequestContext) => Promise<void>;
   private responseFilter?: (type: shaka.net.NetworkingEngine.RequestType, response: shaka.extern.Response, context?: shaka.extern.RequestContext) => Promise<void>;
@@ -314,11 +315,23 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
       let response: Response;
       const parsedUrl = new URL(uri);
       if (isTauriDesktop() && parsedUrl.hostname.endsWith('.googlevideo.com')) {
-        const hdrs: Record<string, string> = {};
-        if (init.headers) {
-          new Headers(init.headers).forEach((v, k) => (hdrs[k] = v));
+        let proxyUri = this.desktopProxyCache.get(uri);
+        if (!proxyUri) {
+          const registered = await registerDesktopStreamProxy(uri);
+          if (registered) {
+            this.desktopProxyCache.set(uri, registered);
+            proxyUri = registered;
+          }
         }
-        response = await bridgeYtFetchStream(parsedUrl, init.method ?? 'GET', hdrs, init.body, init.signal);
+        if (proxyUri) {
+          response = await fetch(proxyUri, init);
+        } else {
+          const hdrs: Record<string, string> = {};
+          if (init.headers) {
+            new Headers(init.headers).forEach((v, k) => (hdrs[k] = v));
+          }
+          response = await bridgeYtFetchStream(parsedUrl, init.method ?? 'GET', hdrs, init.body, init.signal);
+        }
       } else {
         response = await fetch(uri, init);
       }
@@ -495,6 +508,7 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
   }
 
   public dispose(): void {
+    this.desktopProxyCache.clear();
     if (this.abortController) {
       this.abortController.abort();
       this.abortController = undefined;

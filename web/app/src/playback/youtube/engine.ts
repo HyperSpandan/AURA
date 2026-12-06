@@ -8,7 +8,7 @@ import shaka from 'shaka-player/dist/shaka-player.compiled';
 import { Constants, Utils, YT, type Innertube } from 'youtubei.js/web';
 import { timed, trackLog } from '../trackLog';
 import { botguard } from './botguard';
-import { isTauriDesktop } from '@/extension/tauriBridge';
+import { isMacDesktop, isTauriDesktop, registerDesktopStreamProxy } from '@/extension/tauriBridge';
 import { ytAuthSnapshot } from '@/extension/useYtAuth';
 import { bridgeYtFetch, getInnertube, getSignedInnertube } from './innertube';
 import { headersToGenericObject, makeResponse } from './shakaHelpers';
@@ -101,9 +101,10 @@ export class YouTubeEngine {
   constructor(audio: HTMLAudioElement) {
     this.audio = audio;
     // Opus (itag 251) when the browser can decode it in MSE, AAC (140)
-    // otherwise, which is Safari: unsupported, but it must not crash.
+    // otherwise; on macOS WKWebView, AAC-LC (mp4a) uses hardware MSE decoding
+    // cleanly without WebM/Opus WebKit MSE stalls.
     const opus = typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('audio/webm; codecs="opus"');
-    this.preferredCodecs = opus ? ['opus', 'mp4a'] : ['mp4a'];
+    this.preferredCodecs = isMacDesktop() ? (opus ? ['mp4a', 'opus'] : ['mp4a']) : opus ? ['opus', 'mp4a'] : ['mp4a'];
 
     const stopWatch = () => {
       if (this.stallWatch !== null) {
@@ -616,10 +617,35 @@ export class YouTubeEngine {
    * script while rendering the manifest.
    */
   private async directManifest({ videoId, client, info }: ResolvedPlayer): Promise<string> {
+    // BotGuard clients attach the streaming token to every media URL, as
+    // InnerTubeX does on Android (`pot`, bound to the videoId).
+    const pot = usesWebPo(client) ? await botguard.mint(videoId) : undefined;
+    const bestItag = pickBestAudioItag(info, this.preferredCodecs);
+    const rawManifest = await info.toDash({
+      format_filter: (format) => {
+        if (format.has_video || !format.has_audio) return true;
+        if (bestItag !== null) return format.itag !== bestItag || !!(format as { is_drc?: boolean }).is_drc;
+        return false;
+      },
+      url_transformer: (url) => {
+        if (pot) url.searchParams.set('pot', pot);
+        return url;
+      },
+      manifest_options: { include_thumbnails: false },
+    });
+
+    let manifest = rawManifest;
+    let useDesktopFallbackPlugin = false;
+    if (isTauriDesktop()) {
+      const rewritten = await rewriteDashBaseUrls(rawManifest);
+      manifest = rewritten.manifest;
+      useDesktopFallbackPlugin = !rewritten.proxied;
+    }
+
     // The SABR adapter's dispose() unregisters Shaka's http(s) schemes
-    // outright; put Shaka's own fetch plugin back before a plain load, routing
-    // googlevideo.com through the desktop bridge where there is no extension.
-    const schemePlugin: shaka.extern.SchemePlugin = isTauriDesktop()
+    // outright; put Shaka's own fetch plugin back before a plain load (routing
+    // via our 127.0.0.1 loopback proxy on desktop, or desktopDirectPlugin fallback).
+    const schemePlugin: shaka.extern.SchemePlugin = useDesktopFallbackPlugin
       ? desktopDirectPlugin
       : shaka.net.HttpFetchPlugin.parse;
     for (const scheme of ['http', 'https']) {
@@ -629,17 +655,7 @@ export class YouTubeEngine {
         shaka.net.NetworkingEngine.PluginPriority.FALLBACK,
       );
     }
-    // BotGuard clients attach the streaming token to every media URL, as
-    // InnerTubeX does on Android (`pot`, bound to the videoId).
-    const pot = usesWebPo(client) ? await botguard.mint(videoId) : undefined;
-    return info.toDash({
-      format_filter: (format) => format.has_video || !format.has_audio,
-      url_transformer: (url) => {
-        if (pot) url.searchParams.set('pot', pot);
-        return url;
-      },
-      manifest_options: { include_thumbnails: false },
-    });
+    return manifest;
   }
 
   /**
@@ -658,7 +674,7 @@ export class YouTubeEngine {
     const largest = pictures.sort((a, b) => b.width! * b.height! - a.width! * a.height!)[0];
     if (!largest || largest.width! / largest.height! < MIN_VIDEO_ASPECT) return null;
     const pot = usesWebPo(client) ? await botguard.mint(videoId) : undefined;
-    const manifest = await info.toDash({
+    let manifest = await info.toDash({
       // YouTube.js drops the formats this returns true for.
       format_filter: (format) => !format.has_video || format.has_audio,
       url_transformer: (url) => {
@@ -667,6 +683,9 @@ export class YouTubeEngine {
       },
       manifest_options: { include_thumbnails: false },
     });
+    if (isTauriDesktop()) {
+      manifest = (await rewriteDashBaseUrls(manifest)).manifest;
+    }
     return { videoId, manifest, aspect: largest.width! / largest.height! };
   }
 
@@ -850,6 +869,76 @@ const desktopDirectPlugin: shaka.extern.SchemePlugin = (
     return Promise.resolve();
   });
 };
+
+function pickBestAudioItag(info: YT.VideoInfo, preferredCodecs: readonly string[]): number | null {
+  const candidates = (info.streaming_data?.adaptive_formats ?? []).filter(
+    (f) =>
+      f.has_audio &&
+      !f.has_video &&
+      (f.url || f.signature_cipher || f.cipher) &&
+      !(f as { is_drc?: boolean }).is_drc,
+  );
+  for (const codec of preferredCodecs) {
+    const matching = candidates
+      .filter((f) => (f.mime_type ?? '').includes(codec))
+      .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
+    if (matching[0]) return matching[0].itag;
+  }
+  return null;
+}
+
+function unescapeXml(value: string): string {
+  return value
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+async function rewriteDashBaseUrls(manifest: string): Promise<{ manifest: string; proxied: boolean }> {
+  const matches = [...manifest.matchAll(/<BaseURL>([^<]+)<\/BaseURL>/g)];
+  if (matches.length === 0) return { manifest, proxied: false };
+  const replacements = new Map<string, string>();
+  let allProxied = true;
+  for (const m of matches) {
+    const escaped = m[1]!;
+    if (replacements.has(escaped)) continue;
+    const raw = unescapeXml(escaped);
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      allProxied = false;
+      continue;
+    }
+    if (!parsed.hostname.endsWith('.googlevideo.com')) {
+      allProxied = false;
+      continue;
+    }
+    const proxiedUrl = await registerDesktopStreamProxy(raw);
+    if (!proxiedUrl) {
+      allProxied = false;
+      continue;
+    }
+    replacements.set(escaped, escapeXml(proxiedUrl));
+  }
+  if (replacements.size === 0) return { manifest, proxied: false };
+  const rewritten = manifest.replace(/<BaseURL>([^<]+)<\/BaseURL>/g, (full, inner: string) => {
+    const mapped = replacements.get(inner);
+    return mapped ? `<BaseURL>${mapped}</BaseURL>` : full;
+  });
+  return { manifest: rewritten, proxied: allProxied };
+}
 
 /** Whether the response carries audio URLs to fetch directly (VISIONOS does; the web clients only offer SABR). */
 function hasDirectAudio(info: YT.VideoInfo): boolean {
