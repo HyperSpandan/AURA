@@ -34,9 +34,30 @@ const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(15);
 const PREFETCH_AHEAD_PAGES: u64 = 4;
 const RING_SECONDS: usize = 4;
 const VISIONOS_USER_AGENT: &str =
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const CHROME_USER_AGENT: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+fn summarize_url(raw: &str) -> String {
+    let Ok(parsed) = Url::parse(raw) else {
+        return raw.chars().take(60).collect();
+    };
+    let host = parsed.host_str().unwrap_or("-").to_string();
+    let mut c = String::from("-");
+    let mut itag = String::from("-");
+    let mut clen = String::from("-");
+    let mut source = String::from("-");
+    for (k, v) in parsed.query_pairs() {
+        match k.as_ref() {
+            "c" => c = v.into_owned(),
+            "itag" => itag = v.into_owned(),
+            "clen" => clen = v.into_owned(),
+            "source" => source = v.into_owned(),
+            _ => {}
+        }
+    }
+    format!("host={host} c={c} itag={itag} clen={clen} source={source}")
+}
 
 static LOG_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 static LOG_MUTEX: Mutex<()> = Mutex::new(());
@@ -121,9 +142,15 @@ fn build_upstream_headers(url: &str, custom: &HashMap<String, String>) -> Header
         if url.contains("c=VISIONOS") {
             map.remove("origin");
             map.remove("referer");
-            map.insert("user-agent", HeaderValue::from_static(VISIONOS_USER_AGENT));
-            map.insert("x-youtube-client-name", HeaderValue::from_static("101"));
-            map.insert("x-youtube-client-version", HeaderValue::from_static("0.1"));
+            if !map.contains_key("user-agent") {
+                map.insert("user-agent", HeaderValue::from_static(VISIONOS_USER_AGENT));
+            }
+            if !map.contains_key("x-youtube-client-name") {
+                map.insert("x-youtube-client-name", HeaderValue::from_static("101"));
+            }
+            if !map.contains_key("x-youtube-client-version") {
+                map.insert("x-youtube-client-version", HeaderValue::from_static("1.02"));
+            }
         } else {
             if !map.contains_key("origin") {
                 map.insert("origin", HeaderValue::from_static("https://www.youtube.com"));
@@ -222,6 +249,10 @@ fn fetch_http_range_page(
                 continue;
             }
             if !resp.status().is_success() && status != StatusCode::PARTIAL_CONTENT.as_u16() {
+                native_log(&format!(
+                    "HTTP range error status={status} range={range_val} {}",
+                    summarize_url(url)
+                ));
                 return Err(io::Error::other(format!("HTTP {status}")));
             }
             let total_len = parse_content_range_total(resp.headers().get(CONTENT_RANGE));
@@ -1494,6 +1525,10 @@ impl NativeAudioService {
     ) -> Result<u64, String> {
         let d = self.decks.get(deck).ok_or_else(|| format!("Invalid deck {deck}"))?;
         let load_id = d.bump_cancel();
+        native_log(&format!(
+            "deck {deck} load {load_id} start_sec={start_sec:.2} mime={mime} {}",
+            summarize_url(&url)
+        ));
         if let Ok(mut g) = d.audio.lock() {
             g.ring.clear();
             g.playing = autoplay;
@@ -1532,6 +1567,10 @@ impl NativeAudioService {
             .map_err(|e| format!("Invalid audio base64: {e}"))?;
         let d = self.decks.get(deck).ok_or_else(|| format!("Invalid deck {deck}"))?;
         let load_id = d.bump_cancel();
+        native_log(&format!(
+            "deck {deck} load {load_id} offline start_sec={start_sec:.2} mime={mime} bytes={}",
+            bytes.len()
+        ));
         if let Ok(mut g) = d.audio.lock() {
             g.ring.clear();
             g.playing = autoplay;
@@ -1603,6 +1642,7 @@ impl NativeAudioService {
             g.played_frames = 0;
             (load_id, g.snapshot(deck))
         };
+        native_log(&format!("deck {deck} load {load_id} seek -> {clamped:.2}s"));
         let _ = d.cmd_tx.send(DeckCmd::Seek {
             load_id,
             sec: clamped,
@@ -2410,5 +2450,41 @@ mod tests {
         }
         // 100 * 1024 * 44100 / 48000 = 94080
         assert!(total_down >= 94_050 && total_down <= 94_110, "got {total_down} downsampled frames");
+    }
+
+    #[test]
+    fn live_http_media_source_streams_to_end_when_env_set() {
+        let Ok(url) = std::env::var("AURA_TEST_URL") else {
+            return;
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let spec = AudioSourceSpec::Url {
+            url,
+            mime: "audio/mp4".to_string(),
+            headers: HashMap::new(),
+        };
+        let mut track = open_symphonia_source(&spec, &stop).expect("open live HTTP stream");
+        let mut last_sec = 0.0;
+        let mut pkts = 0usize;
+        loop {
+            match track.format.next_packet() {
+                Ok(Some(pkt)) => {
+                    if pkt.track_id != track.track_id {
+                        continue;
+                    }
+                    pkts += 1;
+                    if let Some(tb) = track.time_base {
+                        if let Some(t) = tb.calc_time(pkt.pts) {
+                            last_sec = t.as_secs_f64();
+                        }
+                    }
+                    let _ = track.decoder.decode_ref(&pkt.as_packet_ref());
+                }
+                Ok(None) => break,
+                Err(SymphoniaError::IoError(ref e)) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+                Err(e) => panic!("live HTTP stream failed at {last_sec:.2}s after {pkts} pkts: {e}"),
+            }
+        }
+        assert!(last_sec > 200.0, "ended early at {last_sec:.2}s");
     }
 }

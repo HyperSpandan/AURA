@@ -93,6 +93,7 @@ export class YouTubeEngine {
   private lastProgressAt = 0;
   private lastProgressTime = -1;
   private retriedStallAt = -1;
+  private midTrackRefreshes: { videoId: string; count: number; lastAt: number } | null = null;
 
   /** Raised when a track can't be played at all, after every fallback. */
   onFatal: (videoId: string, message: string, permanent: boolean) => void = () => {};
@@ -183,10 +184,29 @@ export class YouTubeEngine {
         this.player.retryStreaming(RETRY_STREAMING_SECONDS);
         return;
       }
+      const canRefreshSameClient =
+        native?.isNativeActive &&
+        (!this.midTrackRefreshes ||
+          this.midTrackRefreshes.videoId !== current.videoId ||
+          (this.midTrackRefreshes.count < 3 && resumeAt > this.midTrackRefreshes.lastAt + 10));
+      if (canRefreshSameClient) {
+        const prevCount = this.midTrackRefreshes?.videoId === current.videoId ? this.midTrackRefreshes.count : 0;
+        this.midTrackRefreshes = { videoId: current.videoId, count: prevCount + 1, lastAt: resumeAt };
+        this.lastProgressAt = performance.now();
+        trackLog.w(`Playback hit error/stall at ${resumeAt.toFixed(1)}s on ${current.client}; refreshing stream URL`, current.videoId);
+        this.load(current.videoId, { startSec: resumeAt, autoplay: true, isRecovery: true })
+          .then((track) => this.onRecovered(track))
+          .catch((failure: unknown) => {
+            if (failure instanceof SupersededError) return;
+            void this.stop();
+            this.onFatal(current.videoId, describe(failure), failure instanceof UnplayableError);
+          });
+        return;
+      }
       trackLog.w(`Playback remained stalled at ${resumeAt.toFixed(1)}s; switching client`, current.videoId);
       this.current = null;
       excludeClient(current.videoId, current.client, 'playback stalled', current.signed);
-      this.load(current.videoId, { startSec: resumeAt, autoplay: true })
+      this.load(current.videoId, { startSec: resumeAt, autoplay: true, isRecovery: true })
         .then((track) => this.onRecovered(track))
         .catch((failure: unknown) => {
           if (failure instanceof SupersededError) return;
@@ -261,12 +281,15 @@ export class YouTubeEngine {
    */
   async load(
     videoId: string,
-    { startSec = 0, autoplay = true, tryAddons = true, hint }: {
-      startSec?: number; autoplay?: boolean; tryAddons?: boolean;
+    { startSec = 0, autoplay = true, tryAddons = true, isRecovery = false, hint }: {
+      startSec?: number; autoplay?: boolean; tryAddons?: boolean; isRecovery?: boolean;
       /** The YouTube Music names (the queue's): what other catalogs are searched by, not the video's channel. */
       hint?: { title: string; artist: string; album?: string | null };
     } = {},
   ): Promise<LoadedTrack> {
+    if (!isRecovery) {
+      this.midTrackRefreshes = null;
+    }
     useAddons.setState({ checkingVideoId: null });
     const generation = ++this.generation;
     this.loading = true;

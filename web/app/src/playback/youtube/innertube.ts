@@ -238,22 +238,28 @@ async function simpleRequestFetch(input: RequestInfo | URL, init?: RequestInit):
 
   const method = init?.method ?? request?.method ?? 'GET';
   const source = new Headers(init?.headers ?? request?.headers);
-  const headers = new Headers();
-  source.forEach((value, key) => {
-    if (SAFELISTED.has(key.toLowerCase())) headers.set(key, value);
-  });
 
   let body: BodyInit | null | undefined = init?.body;
   if (body === undefined && request && method !== 'GET' && method !== 'HEAD') {
     body = await request.text();
   }
-  if (body != null) headers.set('Content-Type', 'text/plain;charset=UTF-8');
 
   if (isTauriDesktop()) {
     const headerRecord: Record<string, string> = {};
-    headers.forEach((value, key) => (headerRecord[key] = value));
+    source.forEach((value, key) => {
+      if (key.toLowerCase() !== 'content-length') headerRecord[key] = value;
+    });
+    if (body != null && !headerRecord['content-type']) {
+      headerRecord['content-type'] = 'application/json';
+    }
     return bridgeYtFetch(url, method, headerRecord, body, init?.signal ?? request?.signal, false);
   }
+
+  const headers = new Headers();
+  source.forEach((value, key) => {
+    if (SAFELISTED.has(key.toLowerCase())) headers.set(key, value);
+  });
+  if (body != null) headers.set('Content-Type', 'text/plain;charset=UTF-8');
 
   return fetch(url, {
     method,

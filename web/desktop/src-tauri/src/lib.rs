@@ -114,22 +114,28 @@ fn build_http_request(app: &AppHandle, req: HttpRequestParams) -> Result<reqwest
     if req.url.contains("googlevideo.com/") && req.url.contains("c=VISIONOS") {
         header_map.remove("origin");
         header_map.remove("referer");
-        header_map.insert(
-            "user-agent",
-            HeaderValue::from_static("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"),
-        );
-        header_map.insert("x-youtube-client-name", HeaderValue::from_static("101"));
-        header_map.insert("x-youtube-client-version", HeaderValue::from_static("0.1"));
+        if !header_map.contains_key("user-agent") {
+            header_map.insert(
+                "user-agent",
+                HeaderValue::from_static("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"),
+            );
+        }
+        if !header_map.contains_key("x-youtube-client-name") {
+            header_map.insert("x-youtube-client-name", HeaderValue::from_static("101"));
+        }
+        if !header_map.contains_key("x-youtube-client-version") {
+            header_map.insert("x-youtube-client-version", HeaderValue::from_static("1.02"));
+        }
     } else if (req.url.contains("youtube.com") || req.url.contains("googlevideo.com")) && !header_map.contains_key("user-agent") {
-        let is_visionos_player = req.url.contains("www.youtube.com/youtubei/v1/player")
+        let is_visionos_player = req.url.contains("youtubei/v1/player")
             && req.body.as_deref().is_some_and(|b| b.contains("\"VISIONOS\""));
         if is_visionos_player {
             header_map.insert(
                 "user-agent",
-                HeaderValue::from_static("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"),
+                HeaderValue::from_static("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"),
             );
             header_map.insert("x-youtube-client-name", HeaderValue::from_static("101"));
-            header_map.insert("x-youtube-client-version", HeaderValue::from_static("0.1"));
+            header_map.insert("x-youtube-client-version", HeaderValue::from_static("1.02"));
         } else {
             header_map.insert(
                 "user-agent",
