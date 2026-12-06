@@ -9,7 +9,13 @@ import shaka from 'shaka-player/dist/shaka-player.compiled';
 import { Constants, Utils, YT, type Innertube } from 'youtubei.js/web';
 import { timed, trackLog } from '../trackLog';
 import { botguard } from './botguard';
-import { hasNativeDesktopAudio, isMacDesktop, isTauriDesktop, registerDesktopStreamProxy } from '@/extension/tauriBridge';
+import {
+  hasNativeDesktopAudio,
+  isMacDesktop,
+  isTauriDesktop,
+  registerDesktopStreamProxy,
+  resolveDirectYoutubeAudio,
+} from '@/extension/tauriBridge';
 import { ytAuthSnapshot } from '@/extension/useYtAuth';
 import { bridgeYtFetch, getInnertube, getSignedInnertube } from './innertube';
 import { headersToGenericObject, makeResponse } from './shakaHelpers';
@@ -449,6 +455,58 @@ export class YouTubeEngine {
         }
       }
 
+      // Desktop LastWave-style native VISIONOS resolution avoids WKWebView/IndexedDB stale visitorData
+      // and avoids Web clients (c=WEB_REMIX/WEB) whose direct URLs 403 past 1 MB.
+      const native = asDesktopAudio(this.audio);
+      if (native && hasNativeDesktopAudio()) {
+        try {
+          const directRust = await timed('Rust VISIONOS resolve', videoId, () =>
+            resolveDirectYoutubeAudio(videoId, isRecovery),
+          );
+          this.checkCurrent(generation);
+          if (directRust?.url) {
+            await this.player?.unload().catch(() => {});
+            this.adapter?.dispose();
+            this.adapter = null;
+            this.direct = null;
+            this.current = { videoId, client: 'VISIONOS', signed: false };
+            await timed('VISIONOS native load', videoId, () =>
+              native.loadNativeUrl(
+                directRust.url,
+                directRust.mime || 'audio/mp4',
+                startSec,
+                autoplay,
+                directRust.durationSec || undefined,
+              ),
+            );
+            this.checkCurrent(generation);
+            const kbps = Math.round((directRust.bitrate ?? 0) / 1000);
+            const track: LoadedTrack = {
+              videoId,
+              title: directRust.title || '',
+              author: directRust.author || '',
+              durationSec: directRust.durationSec || Math.round(native.duration || 0),
+              thumbnails: [...(directRust.thumbnails ?? [])].sort((a, b) => b.width - a.width),
+              client: 'VISIONOS',
+              format: `${directRust.itag} ${directRust.codec} ${kbps}kbps native`,
+              loudnessDb: directRust.loudnessDb ?? null,
+            };
+            trackLog.i(
+              `playing via ${track.client}, ${track.format}, first audio after ${Math.round(performance.now() - started)}ms (t=${this.audio.currentTime.toFixed(1)}s)`,
+              videoId,
+            );
+            const addons = useAddons.getState();
+            if (tryAddons && (addons.jioSaavn || addons.sources.some((s) => s.enabled))) {
+              void this.upgradeAddon(track, generation, hint);
+            }
+            return track;
+          }
+        } catch (error) {
+          if (error instanceof SupersededError) throw error;
+          trackLog.w(`Rust VISIONOS stream failed: ${describe(error)}; falling back to JS resolver`, videoId);
+        }
+      }
+
       const player = await this.ensurePlayer();
       this.yt ??= await timed('InnerTube session', videoId, getInnertube);
       void botguard.init().catch((error: unknown) => trackLog.w(`BotGuard init failed: ${String(error)}`, videoId));
@@ -643,7 +701,7 @@ export class YouTubeEngine {
     const direct = hasDirectAudio(info);
     const native = asDesktopAudio(this.audio);
 
-    if (direct && native && hasNativeDesktopAudio()) {
+    if (direct && native && hasNativeDesktopAudio() && !usesWebPo(client)) {
       const bestFmt = pickBestAudioFormat(info, ['mp4a', 'opus']);
       if (bestFmt) {
         await player.unload().catch(() => {});

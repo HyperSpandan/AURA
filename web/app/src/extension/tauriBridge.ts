@@ -91,6 +91,36 @@ export async function callDesktopAudio<T = Record<string, unknown>>(
   return (res.result ?? {}) as T;
 }
 
+export interface ResolvedDirectAudio {
+  videoId: string;
+  url: string;
+  mime: string;
+  itag: number;
+  codec: string;
+  bitrate: number;
+  durationSec: number;
+  title: string;
+  author: string;
+  thumbnails: { url: string; width: number; height: number }[];
+  loudnessDb: number | null;
+  client: 'VISIONOS';
+}
+
+export async function resolveDirectYoutubeAudio(
+  videoId: string,
+  forceRefresh = false,
+): Promise<ResolvedDirectAudio | null> {
+  if (!isTauriDesktop()) return null;
+  try {
+    return await callDesktopAudio<ResolvedDirectAudio>('yt.resolveDirect', {
+      videoId,
+      forceRefresh,
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function registerDesktopStreamProxy(
   url: string,
   headers: Record<string, string> = {},

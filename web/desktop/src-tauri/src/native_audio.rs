@@ -152,11 +152,26 @@ fn build_upstream_headers(url: &str, custom: &HashMap<String, String>) -> Header
                 map.insert("x-youtube-client-version", HeaderValue::from_static("1.02"));
             }
         } else {
+            let is_web_remix = url.contains("c=WEB_REMIX");
             if !map.contains_key("origin") {
-                map.insert("origin", HeaderValue::from_static("https://www.youtube.com"));
+                map.insert(
+                    "origin",
+                    HeaderValue::from_static(if is_web_remix {
+                        "https://music.youtube.com"
+                    } else {
+                        "https://www.youtube.com"
+                    }),
+                );
             }
             if !map.contains_key("referer") {
-                map.insert("referer", HeaderValue::from_static("https://www.youtube.com/"));
+                map.insert(
+                    "referer",
+                    HeaderValue::from_static(if is_web_remix {
+                        "https://music.youtube.com/"
+                    } else {
+                        "https://www.youtube.com/"
+                    }),
+                );
             }
             if !map.contains_key("user-agent") {
                 map.insert("user-agent", HeaderValue::from_static(CHROME_USER_AGENT));
@@ -437,7 +452,14 @@ impl HttpMediaSource {
                                     guard.pages.push_back((page_idx, data));
                                 }
                             }
-                            Err(_) => {}
+                            Err(e) => {
+                                let msg = e.to_string();
+                                if msg.contains("HTTP 403") || msg.contains("HTTP 401") {
+                                    guard.eof_page = Some(
+                                        guard.eof_page.map_or(page_idx, |prev| prev.min(page_idx)),
+                                    );
+                                }
+                            }
                         }
                         pf_cache.cv.notify_all();
                     }
@@ -1726,6 +1748,7 @@ fn spawn_deck_worker(deck_idx: usize, output_sample_rate: u32, app: AppHandle) -
             let mut interleaved_scratch = Vec::<f32>::with_capacity(8192);
             let mut resampled_scratch = Vec::<f32>::with_capacity(8192);
             let mut last_decoded_sec = 0.0f64;
+            let mut last_error_sec: Option<f64> = None;
             let mut reopen_retries = 0u32;
 
             loop {
@@ -1744,6 +1767,7 @@ fn spawn_deck_worker(deck_idx: usize, output_sample_rate: u32, app: AppHandle) -
                             active_track = None;
                             active_spec = None;
                             active_load_id = 0;
+                            last_error_sec = None;
                             resampler.reset();
                             continue;
                         }
@@ -1762,6 +1786,7 @@ fn spawn_deck_worker(deck_idx: usize, output_sample_rate: u32, app: AppHandle) -
                             active_load_id = load_id;
                             resampler.reset();
                             last_decoded_sec = start_sec;
+                            last_error_sec = None;
                             reopen_retries = 0;
 
                             let stop_flag = cancel_w.lock().map(|g| Arc::clone(&*g)).unwrap_or_else(|_| Arc::new(AtomicBool::new(false)));
@@ -1874,6 +1899,8 @@ fn spawn_deck_worker(deck_idx: usize, output_sample_rate: u32, app: AppHandle) -
                                             .map(|t| t.as_secs_f64())
                                             .unwrap_or(sec);
                                         last_decoded_sec = actual;
+                                        last_error_sec = None;
+                                        reopen_retries = 0;
                                         let mut g = audio_w.lock().unwrap();
                                         if g.active_load_id == load_id {
                                             g.ring.clear();
@@ -1918,7 +1945,10 @@ fn spawn_deck_worker(deck_idx: usize, output_sample_rate: u32, app: AppHandle) -
                                 last_decoded_sec = t.as_secs_f64();
                             }
                         }
-                        reopen_retries = 0;
+                        if last_error_sec.is_none_or(|es| last_decoded_sec > es + 5.0) {
+                            reopen_retries = 0;
+                            last_error_sec = None;
+                        }
                         if let Ok(decoded) = track.decoder.decode_ref(&pkt.as_packet_ref()) {
                             let frames = decoded.frames();
                             if frames > 0 {
@@ -2012,10 +2042,13 @@ fn spawn_deck_worker(deck_idx: usize, output_sample_rate: u32, app: AppHandle) -
                             active_track = None;
                             continue;
                         }
+                        let err_msg = e.to_string();
+                        let is_auth_denied = err_msg.contains("HTTP 403") || err_msg.contains("HTTP 401");
+                        last_error_sec = Some(last_decoded_sec);
                         native_log(&format!(
-                            "deck {deck_idx} load {active_load_id} packet error at {last_decoded_sec:.2}s (retry={reopen_retries}): {e}"
+                            "deck {deck_idx} load {active_load_id} packet error at {last_decoded_sec:.2}s (retry={reopen_retries}): {err_msg}"
                         ));
-                        if reopen_retries < 4 {
+                        if !is_auth_denied && reopen_retries < 3 {
                             if let Some(ref spec) = active_spec {
                                 reopen_retries += 1;
                                 std::thread::sleep(Duration::from_millis(250 * u64::from(reopen_retries)));
@@ -2318,6 +2351,178 @@ pub fn handle_audio_bridge(
     }
 }
 
+pub async fn resolve_direct_youtube_audio(
+    client: &reqwest::Client,
+    video_id: &str,
+    force_refresh: bool,
+) -> Result<Value, String> {
+    static VISITOR_CACHE: std::sync::OnceLock<tokio::sync::Mutex<Option<(String, std::time::Instant)>>> =
+        std::sync::OnceLock::new();
+    let cache = VISITOR_CACHE.get_or_init(|| tokio::sync::Mutex::new(None));
+
+    let get_visitor = |force: bool| async move {
+        let mut guard = cache.lock().await;
+        if !force {
+            if let Some((ref vd, at)) = *guard {
+                if at.elapsed() < Duration::from_secs(1800) && !vd.is_empty() {
+                    return Ok(vd.clone());
+                }
+            }
+        }
+        let html = tokio::time::timeout(
+            Duration::from_secs(10),
+            client
+                .get("https://www.youtube.com/")
+                .header("user-agent", CHROME_USER_AGENT)
+                .send(),
+        )
+        .await
+        .map_err(|_| "Timed out fetching YouTube visitorData".to_string())?
+        .map_err(|e| format!("Failed fetching YouTube visitorData: {e}"))?
+        .text()
+        .await
+        .map_err(|e| format!("Failed reading YouTube visitorData: {e}"))?;
+
+        let vd = html
+            .split("\"VISITOR_DATA\":\"")
+            .nth(1)
+            .and_then(|s| s.split('"').next())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .ok_or_else(|| "Missing VISITOR_DATA on youtube.com".to_string())?;
+        *guard = Some((vd.clone(), std::time::Instant::now()));
+        Ok::<String, String>(vd)
+    };
+
+    for attempt in 0..2u8 {
+        let visitor_data = get_visitor(force_refresh || attempt > 0).await?;
+        let body = json!({
+            "context": {
+                "client": {
+                    "hl": "en",
+                    "gl": "US",
+                    "visitorData": visitor_data,
+                    "clientName": "VISIONOS",
+                    "clientVersion": "1.02",
+                    "osName": "visionOS",
+                    "osVersion": "26.5.23O471",
+                    "deviceMake": "Apple",
+                    "deviceModel": "RealityDevice17,1"
+                }
+            },
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        });
+        let resp = tokio::time::timeout(
+            Duration::from_secs(10),
+            client
+                .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                .header("content-type", "application/json")
+                .header("user-agent", VISIONOS_USER_AGENT)
+                .header("x-youtube-client-name", "101")
+                .header("x-youtube-client-version", "1.02")
+                .header("x-goog-visitor-id", &visitor_data)
+                .json(&body)
+                .send(),
+        )
+        .await
+        .map_err(|_| "VISIONOS player request timed out".to_string())?
+        .map_err(|e| format!("VISIONOS player request failed: {e}"))?;
+
+        let root: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Invalid VISIONOS player JSON: {e}"))?;
+        let status = root
+            .pointer("/playabilityStatus/status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("UNKNOWN");
+        if status == "LOGIN_REQUIRED" && attempt == 0 {
+            continue;
+        }
+        if status != "OK" {
+            let reason = root
+                .pointer("/playabilityStatus/reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or(status);
+            return Err(format!("VISIONOS unplayable: {reason}"));
+        }
+
+        let formats = root
+            .pointer("/streamingData/adaptiveFormats")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| "VISIONOS returned no adaptiveFormats".to_string())?;
+
+        let mut candidates: Vec<(i64, bool, i64, String, String)> = Vec::new();
+        for f in formats {
+            let Some(mime) = f.get("mimeType").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if !mime.starts_with("audio/") || f.get("isDrc").and_then(|v| v.as_bool()) == Some(true) {
+                continue;
+            }
+            let Some(url) = f.get("url").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let bitrate = f.get("bitrate").and_then(|v| v.as_i64()).unwrap_or(0);
+            let itag = f.get("itag").and_then(|v| v.as_i64()).unwrap_or(0);
+            let is_mp4a = mime.contains("mp4a");
+            candidates.push((bitrate, is_mp4a, itag, mime.to_string(), url.to_string()));
+        }
+        candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+        let Some((bitrate, is_mp4a, itag, mime, url)) = candidates.into_iter().next() else {
+            return Err("VISIONOS returned no direct audio URLs".to_string());
+        };
+
+        let details = root.get("videoDetails");
+        let title = details
+            .and_then(|d| d.get("title"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let author = details
+            .and_then(|d| d.get("author"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let duration_sec = details
+            .and_then(|d| d.get("lengthSeconds"))
+            .and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()))
+            .unwrap_or(0.0);
+        let thumbnails = details
+            .and_then(|d| d.get("thumbnail"))
+            .and_then(|t| t.get("thumbnails"))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        let loudness_db = root
+            .pointer("/playerConfig/audioConfig/loudnessDb")
+            .and_then(|v| v.as_f64());
+
+        native_log(&format!(
+            "yt.resolveDirect {video_id} ok: itag={itag} br={} {}",
+            bitrate / 1000,
+            summarize_url(&url)
+        ));
+
+        return Ok(json!({
+            "videoId": video_id,
+            "url": url,
+            "mime": mime,
+            "itag": itag,
+            "codec": if is_mp4a { "mp4a" } else { "opus" },
+            "bitrate": bitrate,
+            "durationSec": duration_sec,
+            "title": title,
+            "author": author,
+            "thumbnails": thumbnails,
+            "loudnessDb": loudness_db,
+            "client": "VISIONOS",
+        }));
+    }
+    Err("VISIONOS direct resolution exhausted".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2486,5 +2691,30 @@ mod tests {
             }
         }
         assert!(last_sec > 200.0, "ended early at {last_sec:.2}s");
+    }
+
+    #[test]
+    fn resolves_direct_visionos_audio_with_fresh_visitor_data() {
+        let rt = audio_tokio_rt().unwrap();
+        let client = crate::http_client();
+        rt.block_on(async {
+            let resolved = resolve_direct_youtube_audio(client, "ufCaQrNCUC4", true)
+                .await
+                .expect("resolve VISIONOS stream");
+            let url = resolved.get("url").and_then(|v| v.as_str()).expect("url");
+            assert!(url.contains("c=VISIONOS"), "expected c=VISIONOS, got {url}");
+            // Verify page 4 (> 1 MB) returns 206 Partial Content without 403 cutoff.
+            let s4 = client
+                .get(url)
+                .header("user-agent", VISIONOS_USER_AGENT)
+                .header("x-youtube-client-name", "101")
+                .header("x-youtube-client-version", "1.02")
+                .header("range", "bytes=1048576-1310719")
+                .send()
+                .await
+                .unwrap()
+                .status();
+            assert_eq!(s4, StatusCode::PARTIAL_CONTENT, "expected 206 at 1MB offset");
+        });
     }
 }

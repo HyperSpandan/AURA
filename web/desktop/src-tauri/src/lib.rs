@@ -363,6 +363,26 @@ async fn bridge_call(app: AppHandle, call: BridgeCall) -> BridgeResult {
                 Err(e) => err(e),
             }
         }
+        "yt.resolveDirect" => {
+            let video_id = call
+                .params
+                .get("videoId")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let force = call
+                .params
+                .get("forceRefresh")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if video_id.is_empty() {
+                return err("Missing videoId".to_string());
+            }
+            match native_audio::resolve_direct_youtube_audio(client, &video_id, force).await {
+                Ok(v) => ok(v),
+                Err(e) => err(e),
+            }
+        }
         "yt.registerProxy" => {
             let Some(server) = LOOPBACK_SERVER.get() else {
                 return err("Loopback stream proxy not available".to_string());
