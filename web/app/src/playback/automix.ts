@@ -117,6 +117,11 @@ export function ensureDeckFilters(audio: HTMLAudioElement): DeckNodes | null {
 }
 
 export function setDeckFilters(audio: HTMLAudioElement, lowCutHz: number, highCutHz: number): void {
+  const native = audio as unknown as { isDesktopAudio?: boolean; isNativeActive?: boolean; setNativeFilters?: (lp: number, hp: number) => void };
+  if (native?.isDesktopAudio && native.isNativeActive) {
+    native.setNativeFilters?.(lowCutHz, highCutHz);
+    return;
+  }
   const nodes = ensureDeckFilters(audio);
   if (!nodes || !sharedCtx) return;
   const now = sharedCtx.currentTime;
@@ -125,6 +130,11 @@ export function setDeckFilters(audio: HTMLAudioElement, lowCutHz: number, highCu
 }
 
 export function resetDeckFilters(audio: HTMLAudioElement): void {
+  const native = audio as unknown as { isDesktopAudio?: boolean; isNativeActive?: boolean; resetNativeFilters?: () => void };
+  if (native?.isDesktopAudio && native.isNativeActive) {
+    native.resetNativeFilters?.();
+    return;
+  }
   const nodes = deckNodes.get(audio);
   if (!nodes || !sharedCtx) return;
   const now = sharedCtx.currentTime;
@@ -134,6 +144,10 @@ export function resetDeckFilters(audio: HTMLAudioElement): void {
 
 /** Measures current deck RMS level in dBFS (-100..0), or null if Web Audio isn't attached. */
 export function measureDeckRmsDb(audio: HTMLAudioElement): number | null {
+  const native = audio as unknown as { isDesktopAudio?: boolean; isNativeActive?: boolean; measureNativeRmsDb?: () => number | null };
+  if (native?.isDesktopAudio && native.isNativeActive) {
+    return native.measureNativeRmsDb?.() ?? null;
+  }
   const nodes = deckNodes.get(audio);
   if (!nodes) return null;
   nodes.analyser.getFloatTimeDomainData(nodes.buf);

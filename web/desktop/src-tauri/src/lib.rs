@@ -1,6 +1,7 @@
 mod auth;
 mod desktop_shell;
 mod discord;
+mod native_audio;
 mod offline;
 mod stream_proxy;
 
@@ -345,8 +346,17 @@ async fn bridge_call(app: AppHandle, call: BridgeCall) -> BridgeResult {
             "capabilities": ["yt", "yt.auth", "addon", "lyrics", "spotify", "discord"],
             "desktop": true,
             "platform": std::env::consts::OS,
-            "loopbackPort": LOOPBACK_SERVER.get().map(|s| s.port())
+            "loopbackPort": LOOPBACK_SERVER.get().map(|s| s.port()),
+            "nativeAudio": app.try_state::<native_audio::NativeAudioService>().is_some_and(|s| s.is_available())
         })),
+        "audio.load" | "audio.play" | "audio.pause" | "audio.seek" | "audio.stop"
+        | "audio.setVolume" | "audio.setFilters" | "audio.state" => {
+            let svc = app.state::<native_audio::NativeAudioService>();
+            match native_audio::handle_audio_bridge(&svc, call.method.as_str(), call.params) {
+                Ok(v) => ok(v),
+                Err(e) => err(e),
+            }
+        }
         "yt.registerProxy" => {
             let Some(server) = LOOPBACK_SERVER.get() else {
                 return err("Loopback stream proxy not available".to_string());
@@ -512,6 +522,7 @@ pub fn run() {
             }
             app.manage(SessionState::load(app.handle()));
             app.manage(discord::DiscordService::new());
+            app.manage(native_audio::NativeAudioService::start(app.handle().clone()));
             app.manage(desktop_shell::WindowStateStore::load(app.handle()));
             desktop_shell::restore_window_state(app.handle());
             #[cfg(target_os = "windows")]

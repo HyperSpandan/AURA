@@ -1,0 +1,1951 @@
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_RANGE, RANGE};
+use reqwest::{Client, StatusCode};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::f64::consts::PI;
+use std::fs::File;
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::time::Duration;
+use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::registry::CodecRegistry;
+use symphonia::core::codecs::CodecParameters;
+use symphonia::core::common::Tier;
+use symphonia::core::errors::Error as SymphoniaError;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
+use symphonia::core::io::{MediaSource, MediaSourceStream};
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::{Time, TimeBase};
+use symphonia_opus::OpusDecoder;
+use tauri::AppHandle;
+use url::Url;
+
+use crate::auth;
+
+const HTTP_PAGE_SIZE: usize = 256 * 1024;
+const HTTP_MAX_CACHE_PAGES: usize = 24;
+const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(12);
+const PREFETCH_AHEAD_PAGES: u64 = 3;
+const RING_SECONDS: usize = 2;
+const VISIONOS_USER_AGENT: &str =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+const CHROME_USER_AGENT: &str =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+fn audio_http_client() -> Result<&'static Client, String> {
+    static CLIENT: std::sync::OnceLock<Result<Client, String>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .http1_only()
+                .connect_timeout(Duration::from_secs(10))
+                .tcp_keepalive(Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::limited(8))
+                .build()
+                .map_err(|e| format!("failed to build native audio HTTP client: {e}"))
+        })
+        .as_ref()
+        .map_err(|e| e.clone())
+}
+
+fn audio_tokio_rt() -> Result<&'static tokio::runtime::Runtime, String> {
+    static RT: std::sync::OnceLock<Result<tokio::runtime::Runtime, String>> =
+        std::sync::OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .thread_name("aura-audio-net")
+            .build()
+            .map_err(|e| format!("failed to build audio runtime: {e}"))
+    })
+    .as_ref()
+    .map_err(|e| e.clone())
+}
+
+fn audio_codec_registry() -> &'static CodecRegistry {
+    static REGISTRY: std::sync::OnceLock<CodecRegistry> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        let mut registry = CodecRegistry::new();
+        symphonia::default::register_enabled_codecs(&mut registry);
+        registry.register_audio_decoder_at_tier::<OpusDecoder>(Tier::Fallback);
+        registry
+    })
+}
+
+fn build_upstream_headers(url: &str, custom: &HashMap<String, String>) -> HeaderMap {
+    let mut map = HeaderMap::new();
+    for (k, v) in custom {
+        if let (Ok(name), Ok(val)) = (
+            HeaderName::from_bytes(k.trim().as_bytes()),
+            HeaderValue::from_str(v),
+        ) {
+            map.insert(name, val);
+        }
+    }
+    if url.contains("googlevideo.com/") {
+        if url.contains("c=VISIONOS") {
+            map.remove("origin");
+            map.remove("referer");
+            map.insert("user-agent", HeaderValue::from_static(VISIONOS_USER_AGENT));
+            map.insert("x-youtube-client-name", HeaderValue::from_static("101"));
+            map.insert("x-youtube-client-version", HeaderValue::from_static("0.1"));
+        } else {
+            if !map.contains_key("origin") {
+                map.insert("origin", HeaderValue::from_static("https://www.youtube.com"));
+            }
+            if !map.contains_key("referer") {
+                map.insert("referer", HeaderValue::from_static("https://www.youtube.com/"));
+            }
+            if !map.contains_key("user-agent") {
+                map.insert("user-agent", HeaderValue::from_static(CHROME_USER_AGENT));
+            }
+        }
+    } else if !map.contains_key("user-agent") {
+        map.insert("user-agent", HeaderValue::from_static(CHROME_USER_AGENT));
+    }
+    map
+}
+
+fn parse_content_range_total(val: Option<&HeaderValue>) -> Option<u64> {
+    let s = val?.to_str().ok()?;
+    let slash = s.rsplit('/').next()?;
+    if slash == "*" {
+        return None;
+    }
+    slash.trim().parse::<u64>().ok()
+}
+
+fn is_transient_status(code: u16) -> bool {
+    code == 408 || code == 429 || code >= 500
+}
+
+#[derive(Default)]
+struct SharedPageCache {
+    pages: VecDeque<(u64, Vec<u8>)>,
+    in_flight: HashSet<u64>,
+    prefetch_target: Option<u64>,
+}
+
+struct PageCacheSync {
+    inner: Mutex<SharedPageCache>,
+    cv: Condvar,
+}
+
+impl PageCacheSync {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(SharedPageCache::default()),
+            cv: Condvar::new(),
+        }
+    }
+}
+
+fn fetch_http_range_page(
+    rt: &tokio::runtime::Runtime,
+    client: &Client,
+    url: &str,
+    headers: &HeaderMap,
+    start: u64,
+    end: u64,
+) -> io::Result<(u16, Option<u64>, Vec<u8>)> {
+    let range_val = format!("bytes={start}-{end}");
+    rt.block_on(async move {
+        let mut last_err = io::Error::other("HTTP fetch failed");
+        for attempt in 0..3u32 {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_millis(200 * u64::from(attempt))).await;
+            }
+            let send_res = tokio::time::timeout(
+                HTTP_IO_TIMEOUT,
+                client
+                    .get(url)
+                    .headers(headers.clone())
+                    .header(RANGE, &range_val)
+                    .send(),
+            )
+            .await;
+
+            let resp = match send_res {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => {
+                    last_err = io::Error::other(e);
+                    continue;
+                }
+                Err(_) => {
+                    last_err = io::Error::new(io::ErrorKind::TimedOut, "http send timeout");
+                    continue;
+                }
+            };
+
+            let status = resp.status().as_u16();
+            if status == StatusCode::RANGE_NOT_SATISFIABLE.as_u16() {
+                return Ok((status, None, Vec::new()));
+            }
+            if is_transient_status(status) && attempt < 2 {
+                last_err = io::Error::other(format!("HTTP {status}"));
+                continue;
+            }
+            if !resp.status().is_success() && status != StatusCode::PARTIAL_CONTENT.as_u16() {
+                return Err(io::Error::other(format!("HTTP {status}")));
+            }
+            let total_len = parse_content_range_total(resp.headers().get(CONTENT_RANGE));
+            match tokio::time::timeout(HTTP_IO_TIMEOUT, resp.bytes()).await {
+                Ok(Ok(bytes)) => return Ok((status, total_len, bytes.to_vec())),
+                Ok(Err(e)) => {
+                    last_err = io::Error::other(e);
+                }
+                Err(_) => {
+                    last_err = io::Error::new(io::ErrorKind::TimedOut, "http body timeout");
+                }
+            }
+        }
+        Err(last_err)
+    })
+}
+
+enum HttpTransport {
+    Paged {
+        total_len: Option<u64>,
+        cache: Arc<PageCacheSync>,
+        _prefetch_guard: Arc<AtomicBool>,
+    },
+    Sequential {
+        buf: Vec<u8>,
+        cursor: usize,
+        stream: Option<reqwest::Response>,
+    },
+}
+
+struct HttpMediaSource {
+    client: Client,
+    rt: &'static tokio::runtime::Runtime,
+    url: String,
+    headers: HeaderMap,
+    stop: Arc<AtomicBool>,
+    pos: u64,
+    transport: HttpTransport,
+}
+
+impl HttpMediaSource {
+    fn open(
+        url: &str,
+        request_headers: &HashMap<String, String>,
+        stop: Arc<AtomicBool>,
+    ) -> io::Result<Self> {
+        let rt = audio_tokio_rt().map_err(io::Error::other)?;
+        let client = audio_http_client().map_err(io::Error::other)?.clone();
+        let headers = build_upstream_headers(url, request_headers);
+
+        let initial_end = (HTTP_PAGE_SIZE - 1) as u64;
+        let range_val = format!("bytes=0-{initial_end}");
+        let resp = rt.block_on(async {
+            tokio::time::timeout(
+                HTTP_IO_TIMEOUT,
+                client
+                    .get(url)
+                    .headers(headers.clone())
+                    .header(RANGE, &range_val)
+                    .send(),
+            )
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "http open timeout"))?
+            .map_err(io::Error::other)
+        })?;
+
+        if !resp.status().is_success() && resp.status() != StatusCode::PARTIAL_CONTENT {
+            return Err(io::Error::other(format!("HTTP {}", resp.status())));
+        }
+
+        if resp.status() == StatusCode::PARTIAL_CONTENT {
+            let total_len = parse_content_range_total(resp.headers().get(CONTENT_RANGE));
+            let bytes = rt.block_on(async {
+                tokio::time::timeout(HTTP_IO_TIMEOUT, resp.bytes())
+                    .await
+                    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "http init body timeout"))?
+                    .map_err(io::Error::other)
+            })?;
+
+            let cache = Arc::new(PageCacheSync::new());
+            if let Ok(mut guard) = cache.inner.lock() {
+                guard.pages.push_back((0, bytes.to_vec()));
+                guard.prefetch_target = Some(1);
+            }
+
+            let prefetch_stop = Arc::new(AtomicBool::new(false));
+            let pf_stop_flag = Arc::clone(&stop);
+            let pf_guard = Arc::clone(&prefetch_stop);
+            let pf_cache = Arc::clone(&cache);
+            let pf_client = client.clone();
+            let pf_url = url.to_string();
+            let pf_headers = headers.clone();
+
+            std::thread::Builder::new()
+                .name("aura-audio-prefetch".to_string())
+                .spawn(move || {
+                    while !pf_stop_flag.load(Ordering::Relaxed) && !pf_guard.load(Ordering::Relaxed) {
+                        let next_page = {
+                            let mut guard = pf_cache.inner.lock().unwrap();
+                            let mut found = None;
+                            while !pf_stop_flag.load(Ordering::Relaxed)
+                                && !pf_guard.load(Ordering::Relaxed)
+                            {
+                                if let Some(base) = guard.prefetch_target {
+                                    for offset in 0..PREFETCH_AHEAD_PAGES {
+                                        let cand = base + offset;
+                                        if let Some(total) = total_len {
+                                            if cand.saturating_mul(HTTP_PAGE_SIZE as u64) >= total {
+                                                break;
+                                            }
+                                        }
+                                        let cached = guard.pages.iter().any(|(i, _)| *i == cand);
+                                        if !cached && !guard.in_flight.contains(&cand) {
+                                            guard.in_flight.insert(cand);
+                                            found = Some(cand);
+                                            break;
+                                        }
+                                    }
+                                    if found.is_some() {
+                                        break;
+                                    }
+                                }
+                                let (g, _) = pf_cache
+                                    .cv
+                                    .wait_timeout(guard, Duration::from_millis(250))
+                                    .unwrap();
+                                guard = g;
+                            }
+                            found
+                        };
+
+                        let Some(page_idx) = next_page else {
+                            continue;
+                        };
+                        let start = page_idx.saturating_mul(HTTP_PAGE_SIZE as u64);
+                        let end = start + HTTP_PAGE_SIZE as u64 - 1;
+                        let fetched =
+                            fetch_http_range_page(rt, &pf_client, &pf_url, &pf_headers, start, end);
+
+                        let mut guard = pf_cache.inner.lock().unwrap();
+                        guard.in_flight.remove(&page_idx);
+                        if let Ok((_, _, data)) = fetched {
+                            if !data.is_empty() && !guard.pages.iter().any(|(i, _)| *i == page_idx) {
+                                if guard.pages.len() >= HTTP_MAX_CACHE_PAGES {
+                                    guard.pages.pop_front();
+                                }
+                                guard.pages.push_back((page_idx, data));
+                            }
+                        }
+                        pf_cache.cv.notify_all();
+                    }
+                })
+                .ok();
+
+            return Ok(Self {
+                client,
+                rt,
+                url: url.to_string(),
+                headers,
+                stop,
+                pos: 0,
+                transport: HttpTransport::Paged {
+                    total_len,
+                    cache,
+                    _prefetch_guard: prefetch_stop,
+                },
+            });
+        }
+
+        Ok(Self {
+            client,
+            rt,
+            url: url.to_string(),
+            headers,
+            stop,
+            pos: 0,
+            transport: HttpTransport::Sequential {
+                buf: Vec::new(),
+                cursor: 0,
+                stream: Some(resp),
+            },
+        })
+    }
+
+    fn fetch_page_bytes(&mut self, page_idx: u64) -> io::Result<Vec<u8>> {
+        let HttpTransport::Paged { total_len, cache, .. } = &mut self.transport else {
+            return Err(io::Error::other("not paged"));
+        };
+
+        if let Some(total) = *total_len {
+            if page_idx.saturating_mul(HTTP_PAGE_SIZE as u64) >= total {
+                return Ok(Vec::new());
+            }
+        }
+
+        {
+            let mut guard = cache.inner.lock().unwrap();
+            guard.prefetch_target = Some(page_idx + 1);
+            cache.cv.notify_all();
+
+            if let Some(pos) = guard.pages.iter().position(|(idx, _)| *idx == page_idx) {
+                if let Some(entry) = guard.pages.remove(pos) {
+                    guard.pages.push_back(entry);
+                }
+                return Ok(guard.pages.back().expect("just pushed").1.clone());
+            }
+
+            // If prefetch already has this page in flight, wait briefly for it rather than duplicating the HTTP call.
+            while guard.in_flight.contains(&page_idx) && !self.stop.load(Ordering::Relaxed) {
+                let (g, _) = cache.cv.wait_timeout(guard, Duration::from_millis(50)).unwrap();
+                guard = g;
+                if let Some(pos) = guard.pages.iter().position(|(idx, _)| *idx == page_idx) {
+                    if let Some(entry) = guard.pages.remove(pos) {
+                        guard.pages.push_back(entry);
+                    }
+                    return Ok(guard.pages.back().expect("just pushed").1.clone());
+                }
+            }
+            guard.in_flight.insert(page_idx);
+        }
+
+        if self.stop.load(Ordering::Relaxed) {
+            if let Ok(mut guard) = cache.inner.lock() {
+                guard.in_flight.remove(&page_idx);
+                cache.cv.notify_all();
+            }
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+        }
+
+        let start = page_idx.saturating_mul(HTTP_PAGE_SIZE as u64);
+        let end = start + HTTP_PAGE_SIZE as u64 - 1;
+        let fetched = fetch_http_range_page(self.rt, &self.client, &self.url, &self.headers, start, end);
+
+        let mut guard = cache.inner.lock().unwrap();
+        guard.in_flight.remove(&page_idx);
+        match fetched {
+            Ok((_, _, data)) => {
+                if guard.pages.len() >= HTTP_MAX_CACHE_PAGES {
+                    guard.pages.pop_front();
+                }
+                guard.pages.push_back((page_idx, data.clone()));
+                cache.cv.notify_all();
+                Ok(data)
+            }
+            Err(e) => {
+                cache.cv.notify_all();
+                Err(e)
+            }
+        }
+    }
+}
+
+impl Drop for HttpMediaSource {
+    fn drop(&mut self) {
+        if let HttpTransport::Paged {
+            cache,
+            _prefetch_guard,
+            ..
+        } = &self.transport
+        {
+            _prefetch_guard.store(true, Ordering::Relaxed);
+            cache.cv.notify_all();
+        }
+    }
+}
+
+impl Read for HttpMediaSource {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() || self.stop.load(Ordering::Relaxed) {
+            return Ok(0);
+        }
+
+        match &mut self.transport {
+            HttpTransport::Paged { total_len, .. } => {
+                if let Some(total) = *total_len {
+                    if self.pos >= total {
+                        return Ok(0);
+                    }
+                }
+                let page_idx = self.pos / HTTP_PAGE_SIZE as u64;
+                let page_off = (self.pos % HTTP_PAGE_SIZE as u64) as usize;
+                let page = self.fetch_page_bytes(page_idx)?;
+                if page_off >= page.len() {
+                    return Ok(0);
+                }
+                let avail = page.len() - page_off;
+                let n = out.len().min(avail);
+                out[..n].copy_from_slice(&page[page_off..page_off + n]);
+                self.pos += n as u64;
+                Ok(n)
+            }
+            HttpTransport::Sequential {
+                buf,
+                cursor,
+                stream,
+            } => {
+                if *cursor >= buf.len() {
+                    buf.clear();
+                    *cursor = 0;
+                    if let Some(resp) = stream.as_mut() {
+                        let chunk = self.rt.block_on(async {
+                            tokio::time::timeout(HTTP_IO_TIMEOUT, resp.chunk())
+                                .await
+                                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "chunk timeout"))?
+                                .map_err(io::Error::other)
+                        })?;
+                        match chunk {
+                            Some(c) => buf.extend_from_slice(&c),
+                            None => {
+                                *stream = None;
+                                return Ok(0);
+                            }
+                        }
+                    } else {
+                        return Ok(0);
+                    }
+                }
+                let avail = buf.len() - *cursor;
+                let n = out.len().min(avail);
+                out[..n].copy_from_slice(&buf[*cursor..*cursor + n]);
+                *cursor += n;
+                self.pos += n as u64;
+                Ok(n)
+            }
+        }
+    }
+}
+
+impl Seek for HttpMediaSource {
+    fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
+        let HttpTransport::Paged { total_len, .. } = &self.transport else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "sequential HTTP stream is not seekable",
+            ));
+        };
+        let target: i128 = match style {
+            SeekFrom::Start(p) => i128::from(p),
+            SeekFrom::Current(d) => i128::from(self.pos) + i128::from(d),
+            SeekFrom::End(d) => {
+                let len = (*total_len).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::Unsupported, "unknown HTTP stream length")
+                })?;
+                i128::from(len) + i128::from(d)
+            }
+        };
+        if target < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "seek before start of stream",
+            ));
+        }
+        self.pos = target as u64;
+        Ok(self.pos)
+    }
+}
+
+impl MediaSource for HttpMediaSource {
+    fn is_seekable(&self) -> bool {
+        matches!(self.transport, HttpTransport::Paged { .. })
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        match &self.transport {
+            HttpTransport::Paged { total_len, .. } => *total_len,
+            HttpTransport::Sequential { .. } => None,
+        }
+    }
+}
+
+fn single_sample_entry_view(mut source: Box<dyn MediaSource>) -> Box<dyn MediaSource> {
+    const HEAD_MAX: usize = 64 * 1024;
+    if !source.is_seekable() || source.seek(SeekFrom::Start(0)).is_err() {
+        return source;
+    }
+    let mut head = vec![0u8; HEAD_MAX];
+    let mut filled = 0;
+    while filled < HEAD_MAX {
+        match source.read(&mut head[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(_) => break,
+        }
+    }
+    head.truncate(filled);
+    if source.seek(SeekFrom::Start(0)).is_err() {
+        return source;
+    }
+    let is_mp4 = head.get(4..8) == Some(b"ftyp");
+    let stsd_at = if is_mp4 {
+        head.windows(4).position(|w| w == b"stsd")
+    } else {
+        None
+    };
+    let Some(at) = stsd_at else {
+        return source;
+    };
+    let count_at = at + 8;
+    let Some(count) = head
+        .get(count_at..count_at + 4)
+        .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    else {
+        return source;
+    };
+    if count <= 1 {
+        return source;
+    }
+    head[count_at..count_at + 4].copy_from_slice(&1u32.to_be_bytes());
+    Box::new(PatchedHeadSource {
+        head,
+        inner: source,
+        pos: 0,
+    })
+}
+
+struct PatchedHeadSource {
+    head: Vec<u8>,
+    inner: Box<dyn MediaSource>,
+    pos: u64,
+}
+
+impl Read for PatchedHeadSource {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let head_len = self.head.len() as u64;
+        if self.pos < head_len {
+            let start = self.pos as usize;
+            let n = out.len().min(self.head.len() - start);
+            out[..n].copy_from_slice(&self.head[start..start + n]);
+            self.pos += n as u64;
+            return Ok(n);
+        }
+        self.inner.seek(SeekFrom::Start(self.pos))?;
+        let n = self.inner.read(out)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for PatchedHeadSource {
+    fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
+        let target = match style {
+            SeekFrom::Start(p) => p as i64,
+            SeekFrom::Current(d) => self.pos as i64 + d,
+            SeekFrom::End(d) => {
+                let len = self.inner.byte_len().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::Unsupported, "unknown length")
+                })?;
+                len as i64 + d
+            }
+        };
+        if target < 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "seek before start"));
+        }
+        self.pos = target as u64;
+        Ok(self.pos)
+    }
+}
+
+impl MediaSource for PatchedHeadSource {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.inner.byte_len()
+    }
+}
+
+fn infer_extension_from_mime(clean_mime: &str) -> Option<&'static str> {
+    match clean_mime {
+        "audio/webm" | "video/webm" => Some("webm"),
+        "audio/x-matroska" | "video/x-matroska" | "audio/matroska" => Some("mkv"),
+        "audio/mp4" | "audio/m4a" | "audio/x-m4a" => Some("mp4"),
+        "audio/aac" | "audio/aacp" | "audio/x-aac" => Some("aac"),
+        "audio/ogg" | "application/ogg" => Some("ogg"),
+        "audio/opus" => Some("opus"),
+        "audio/flac" | "audio/x-flac" => Some("flac"),
+        "audio/mpeg" | "audio/mp3" => Some("mp3"),
+        "audio/wav" | "audio/x-wav" | "audio/wave" => Some("wav"),
+        "audio/aiff" | "audio/x-aiff" => Some("aiff"),
+        _ => None,
+    }
+}
+
+fn build_hint(url: &str, mime_type: &str) -> Hint {
+    let mut hint = Hint::new();
+    let clean_mime = mime_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !clean_mime.is_empty() {
+        hint.mime_type(&clean_mime);
+    }
+    let path_part = url.split('?').next().unwrap_or(url);
+    let url_ext = std::path::Path::new(path_part)
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty());
+    if let Some(ext) = url_ext {
+        hint.with_extension(ext);
+    } else if let Some(ext) = infer_extension_from_mime(&clean_mime) {
+        hint.with_extension(ext);
+    }
+    hint
+}
+
+struct OpenedTrack {
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn AudioDecoder>,
+    track_id: u32,
+    time_base: Option<TimeBase>,
+    src_sample_rate: u32,
+    duration_sec: Option<f64>,
+}
+
+#[derive(Clone)]
+enum AudioSourceSpec {
+    Url {
+        url: String,
+        mime: String,
+        headers: HashMap<String, String>,
+    },
+    Bytes {
+        data: Arc<Vec<u8>>,
+        mime: String,
+    },
+}
+
+fn open_symphonia_source(
+    spec: &AudioSourceSpec,
+    stop: &Arc<AtomicBool>,
+) -> Result<OpenedTrack, String> {
+    let (source, hint): (Box<dyn MediaSource>, Hint) = match spec {
+        AudioSourceSpec::Bytes { data, mime } => {
+            let cursor = Cursor::new(data.as_ref().clone());
+            let source = single_sample_entry_view(Box::new(cursor));
+            let hint = build_hint("", mime);
+            (source, hint)
+        }
+        AudioSourceSpec::Url { url, mime, headers } => {
+            if url.starts_with("http://") || url.starts_with("https://") {
+                let http = HttpMediaSource::open(url, headers, Arc::clone(stop))
+                    .map_err(|e| format!("Failed opening HTTP stream: {e}"))?;
+                let source = single_sample_entry_view(Box::new(http));
+                let hint = build_hint(url, mime);
+                (source, hint)
+            } else {
+                let path = if url.starts_with("file://") {
+                    Url::parse(url)
+                        .ok()
+                        .and_then(|u| u.to_file_path().ok())
+                        .unwrap_or_else(|| PathBuf::from(url))
+                } else {
+                    PathBuf::from(url)
+                };
+                let file = File::open(&path).map_err(|e| format!("Failed opening file: {e}"))?;
+                let source = single_sample_entry_view(Box::new(file));
+                let hint = build_hint(url, mime);
+                (source, hint)
+            }
+        }
+    };
+
+    let mss = MediaSourceStream::new(source, Default::default());
+    let format = symphonia::default::get_probe()
+        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+        .or_else(|e| {
+            // Retry extensionless probe if mime hint disagreed with actual container bytes.
+            if let AudioSourceSpec::Url { url, headers, .. } = spec {
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    if let Ok(http2) = HttpMediaSource::open(url, headers, Arc::clone(stop)) {
+                        let mss2 = MediaSourceStream::new(single_sample_entry_view(Box::new(http2)), Default::default());
+                        return symphonia::default::get_probe().probe(
+                            &Hint::new(),
+                            mss2,
+                            FormatOptions::default(),
+                            MetadataOptions::default(),
+                        );
+                    }
+                }
+            }
+            Err(e)
+        })
+        .map_err(|e| format!("Failed probing audio container: {e}"))?;
+
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or_else(|| "No audio track found in stream".to_string())?
+        .clone();
+    let Some(CodecParameters::Audio(ref audio_params)) = track.codec_params else {
+        return Err("Default track is not audio".to_string());
+    };
+    let decoder = audio_codec_registry()
+        .make_audio_decoder(audio_params, &AudioDecoderOptions::default())
+        .map_err(|e| format!("Unsupported audio codec: {e}"))?;
+
+    let src_sample_rate = audio_params.sample_rate.unwrap_or(44_100).max(8_000);
+    let duration_sec = match (track.num_frames, track.time_base) {
+        (Some(frames), Some(tb)) => i64::try_from(frames)
+            .ok()
+            .and_then(|ts| tb.calc_time(ts.into()))
+            .map(|t| t.as_secs_f64()),
+        _ => None,
+    };
+
+    Ok(OpenedTrack {
+        format,
+        decoder,
+        track_id: track.id,
+        time_base: track.time_base,
+        src_sample_rate,
+        duration_sec,
+    })
+}
+
+struct StereoResampler {
+    pos: f64,
+    prev_l: f32,
+    prev_r: f32,
+    has_prev: bool,
+}
+
+impl StereoResampler {
+    fn new() -> Self {
+        Self {
+            pos: 0.0,
+            prev_l: 0.0,
+            prev_r: 0.0,
+            has_prev: false,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.pos = 0.0;
+        self.prev_l = 0.0;
+        self.prev_r = 0.0;
+        self.has_prev = false;
+    }
+
+    fn push_interleaved(
+        &mut self,
+        interleaved: &[f32],
+        channels: usize,
+        src_rate: u32,
+        dst_rate: u32,
+        out: &mut Vec<f32>,
+    ) {
+        out.clear();
+        if channels == 0 || interleaved.is_empty() {
+            return;
+        }
+        let frames = interleaved.len() / channels;
+        if frames == 0 {
+            return;
+        }
+        let get_lr = |idx: usize| -> (f32, f32) {
+            let base = idx * channels;
+            let l = interleaved[base];
+            let r = if channels > 1 { interleaved[base + 1] } else { l };
+            (l, r)
+        };
+
+        if src_rate == dst_rate {
+            out.reserve(frames * 2);
+            for i in 0..frames {
+                let (l, r) = get_lr(i);
+                out.push(l);
+                out.push(r);
+            }
+            let (last_l, last_r) = get_lr(frames - 1);
+            self.prev_l = last_l;
+            self.prev_r = last_r;
+            self.has_prev = true;
+            return;
+        }
+
+        let step = f64::from(src_rate) / f64::from(dst_rate.max(8_000));
+        if !self.has_prev {
+            let (l0, r0) = get_lr(0);
+            self.prev_l = l0;
+            self.prev_r = r0;
+            self.has_prev = true;
+        }
+
+        while self.pos < frames as f64 {
+            let (l0, r0, l1, r1, frac) = if self.pos < 0.0 {
+                let (n_l, n_r) = get_lr(0);
+                (self.prev_l, self.prev_r, n_l, n_r, (self.pos + 1.0) as f32)
+            } else {
+                let idx = self.pos as usize;
+                let frac = (self.pos - idx as f64) as f32;
+                let (c_l, c_r) = get_lr(idx);
+                if idx + 1 < frames {
+                    let (n_l, n_r) = get_lr(idx + 1);
+                    (c_l, c_r, n_l, n_r, frac)
+                } else {
+                    break;
+                }
+            };
+            out.push(l0 + (l1 - l0) * frac);
+            out.push(r0 + (r1 - r0) * frac);
+            self.pos += step;
+        }
+        if self.pos >= frames as f64 {
+            let (last_l, last_r) = get_lr(frames - 1);
+            self.prev_l = last_l;
+            self.prev_r = last_r;
+            self.pos -= frames as f64;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BiquadState {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1_l: f32,
+    z2_l: f32,
+    z1_r: f32,
+    z2_r: f32,
+    bypass: bool,
+}
+
+impl BiquadState {
+    fn bypass() -> Self {
+        Self {
+            b0: 1.0,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            z1_l: 0.0,
+            z2_l: 0.0,
+            z1_r: 0.0,
+            z2_r: 0.0,
+            bypass: true,
+        }
+    }
+
+    fn set_lowpass(&mut self, cutoff_hz: f32, sample_rate: u32) {
+        if cutoff_hz >= (sample_rate as f32 * 0.45) {
+            self.bypass = true;
+            return;
+        }
+        let w0 = 2.0 * PI * f64::from(cutoff_hz.max(40.0)) / f64::from(sample_rate.max(8_000));
+        let alpha = w0.sin() / (2.0 * 0.70710678);
+        let cos_w0 = w0.cos();
+        let a0 = 1.0 + alpha;
+        self.b0 = ((1.0 - cos_w0) * 0.5 / a0) as f32;
+        self.b1 = ((1.0 - cos_w0) / a0) as f32;
+        self.b2 = self.b0;
+        self.a1 = (-2.0 * cos_w0 / a0) as f32;
+        self.a2 = ((1.0 - alpha) / a0) as f32;
+        self.bypass = false;
+    }
+
+    fn set_highpass(&mut self, cutoff_hz: f32, sample_rate: u32) {
+        if cutoff_hz <= 20.0 {
+            self.bypass = true;
+            return;
+        }
+        let w0 = 2.0 * PI * f64::from(cutoff_hz.min(sample_rate as f32 * 0.4)) / f64::from(sample_rate.max(8_000));
+        let alpha = w0.sin() / (2.0 * 0.70710678);
+        let cos_w0 = w0.cos();
+        let a0 = 1.0 + alpha;
+        self.b0 = ((1.0 + cos_w0) * 0.5 / a0) as f32;
+        self.b1 = (-(1.0 + cos_w0) / a0) as f32;
+        self.b2 = self.b0;
+        self.a1 = (-2.0 * cos_w0 / a0) as f32;
+        self.a2 = ((1.0 - alpha) / a0) as f32;
+        self.bypass = false;
+    }
+
+    #[inline]
+    fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+        if self.bypass {
+            return (l, r);
+        }
+        let out_l = self.b0 * l + self.z1_l;
+        self.z1_l = self.b1 * l - self.a1 * out_l + self.z2_l;
+        self.z2_l = self.b2 * l - self.a2 * out_l;
+
+        let out_r = self.b0 * r + self.z1_r;
+        self.z1_r = self.b1 * r - self.a1 * out_r + self.z2_r;
+        self.z2_r = self.b2 * r - self.a2 * out_r;
+        (out_l, out_r)
+    }
+}
+
+struct DeckAudioBuffer {
+    ring: VecDeque<f32>,
+    gain: f32,
+    lowpass: BiquadState,
+    highpass: BiquadState,
+    playing: bool,
+    buffering: bool,
+    decoder_eof: bool,
+    ended: bool,
+    seek_base_sec: f64,
+    played_frames: u64,
+    duration_sec: f64,
+    rms_sq_avg: f32,
+    last_error: Option<String>,
+    active_load_id: u64,
+    sample_rate: u32,
+    has_audio_ready: bool,
+}
+
+impl DeckAudioBuffer {
+    fn new(sample_rate: u32) -> Self {
+        Self {
+            ring: VecDeque::with_capacity(sample_rate as usize * 2 * RING_SECONDS),
+            gain: 1.0,
+            lowpass: BiquadState::bypass(),
+            highpass: BiquadState::bypass(),
+            playing: false,
+            buffering: false,
+            decoder_eof: false,
+            ended: false,
+            seek_base_sec: 0.0,
+            played_frames: 0,
+            duration_sec: 0.0,
+            rms_sq_avg: 0.0,
+            last_error: None,
+            active_load_id: 0,
+            sample_rate,
+            has_audio_ready: false,
+        }
+    }
+
+    fn current_time(&self) -> f64 {
+        let base = self.seek_base_sec;
+        let sr = f64::from(self.sample_rate.max(8_000));
+        base + (self.played_frames as f64 / sr)
+    }
+
+    fn rms_db(&self) -> f32 {
+        if self.rms_sq_avg <= 1e-8 {
+            -80.0
+        } else {
+            10.0 * self.rms_sq_avg.log10()
+        }
+    }
+
+    fn snapshot(&self, deck_idx: usize) -> DeckSnapshot {
+        let status = if self.last_error.is_some() {
+            "error"
+        } else if self.ended {
+            "ended"
+        } else if self.playing && self.buffering {
+            "buffering"
+        } else if self.playing {
+            "playing"
+        } else if self.active_load_id > 0 && self.has_audio_ready {
+            "paused"
+        } else if self.active_load_id > 0 {
+            "buffering"
+        } else {
+            "idle"
+        };
+        DeckSnapshot {
+            deck: deck_idx,
+            load_id: self.active_load_id,
+            status: status.to_string(),
+            current_time: self.current_time(),
+            duration: self.duration_sec,
+            rms_db: self.rms_db(),
+            paused: !self.playing,
+            ended: self.ended,
+            ready_state: if self.has_audio_ready { 4 } else { 0 },
+            error: self.last_error.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeckSnapshot {
+    pub deck: usize,
+    pub load_id: u64,
+    pub status: String,
+    pub current_time: f64,
+    pub duration: f64,
+    pub rms_db: f32,
+    pub paused: bool,
+    pub ended: bool,
+    pub ready_state: u8,
+    pub error: Option<String>,
+}
+
+enum DeckCmd {
+    Load {
+        load_id: u64,
+        spec: AudioSourceSpec,
+        start_sec: f64,
+        autoplay: bool,
+        duration_hint: Option<f64>,
+    },
+    Seek {
+        load_id: u64,
+        sec: f64,
+    },
+    Stop,
+}
+
+struct DeckHandle {
+    audio: Arc<Mutex<DeckAudioBuffer>>,
+    cmd_tx: mpsc::Sender<DeckCmd>,
+    latest_load_id: Arc<AtomicU64>,
+    cancel_io: Arc<Mutex<Arc<AtomicBool>>>,
+}
+
+impl DeckHandle {
+    fn bump_cancel(&self) -> u64 {
+        let id = self.latest_load_id.fetch_add(1, Ordering::SeqCst) + 1;
+        let next_stop = Arc::new(AtomicBool::new(false));
+        if let Ok(mut g) = self.cancel_io.lock() {
+            g.store(true, Ordering::SeqCst);
+            *g = next_stop;
+        }
+        id
+    }
+}
+
+pub struct NativeAudioService {
+    decks: [DeckHandle; 2],
+    output_sample_rate: u32,
+    app: AppHandle,
+    has_output: AtomicBool,
+}
+
+impl NativeAudioService {
+    pub fn start(app: AppHandle) -> Self {
+        let output_sample_rate = detect_default_output_sample_rate().unwrap_or(48_000);
+        let deck0 = spawn_deck_worker(0, output_sample_rate, app.clone());
+        let deck1 = spawn_deck_worker(1, output_sample_rate, app.clone());
+
+        let audio0 = Arc::clone(&deck0.audio);
+        let audio1 = Arc::clone(&deck1.audio);
+        let app_cb = app.clone();
+
+        let (ready_tx, ready_rx) = mpsc::channel::<bool>();
+        std::thread::Builder::new()
+            .name("aura-cpal-host".to_string())
+            .spawn(move || {
+                let stream_res = start_cpal_output(audio0, audio1, output_sample_rate);
+                let ok = stream_res.is_ok();
+                let _ = ready_tx.send(ok);
+                if let Ok(_stream) = stream_res {
+                    loop {
+                        std::thread::sleep(Duration::from_secs(3600));
+                    }
+                }
+            })
+            .ok();
+
+        let output_ok = ready_rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false);
+
+        // Background ticker pushes smooth time/status updates to the WebView every 150ms when playing.
+        let tick0 = Arc::clone(&deck0.audio);
+        let tick1 = Arc::clone(&deck1.audio);
+        std::thread::Builder::new()
+            .name("aura-audio-tick".to_string())
+            .spawn(move || {
+                let mut prev_ended = [false, false];
+                let mut prev_status = [String::new(), String::new()];
+                loop {
+                    std::thread::sleep(Duration::from_millis(150));
+                    for (idx, buf) in [(0usize, &tick0), (1usize, &tick1)] {
+                        let snap = {
+                            let Ok(g) = buf.lock() else { continue };
+                            g.snapshot(idx)
+                        };
+                        let changed = snap.ended != prev_ended[idx] || snap.status != prev_status[idx];
+                        prev_ended[idx] = snap.ended;
+                        prev_status[idx] = snap.status.clone();
+                        if changed || snap.status == "playing" || snap.status == "buffering" {
+                            emit_deck_snapshot(&app_cb, &snap);
+                        }
+                    }
+                }
+            })
+            .ok();
+
+        Self {
+            decks: [deck0, deck1],
+            output_sample_rate,
+            app,
+            has_output: AtomicBool::new(output_ok),
+        }
+    }
+
+    pub fn is_available(&self) -> bool {
+        self.has_output.load(Ordering::Relaxed)
+    }
+
+    pub fn load(
+        &self,
+        deck: usize,
+        url: String,
+        mime: String,
+        headers: HashMap<String, String>,
+        start_sec: f64,
+        autoplay: bool,
+        duration_hint: Option<f64>,
+    ) -> Result<u64, String> {
+        let d = self.decks.get(deck).ok_or_else(|| format!("Invalid deck {deck}"))?;
+        let load_id = d.bump_cancel();
+        if let Ok(mut g) = d.audio.lock() {
+            g.ring.clear();
+            g.playing = autoplay;
+            g.buffering = true;
+            g.decoder_eof = false;
+            g.ended = false;
+            g.seek_base_sec = start_sec.max(0.0);
+            g.played_frames = 0;
+            g.duration_sec = duration_hint.unwrap_or(0.0);
+            g.last_error = None;
+            g.active_load_id = load_id;
+            g.has_audio_ready = false;
+        }
+        let _ = d.cmd_tx.send(DeckCmd::Load {
+            load_id,
+            spec: AudioSourceSpec::Url { url, mime, headers },
+            start_sec: start_sec.max(0.0),
+            autoplay,
+            duration_hint,
+        });
+        Ok(load_id)
+    }
+
+    pub fn load_bytes(
+        &self,
+        deck: usize,
+        data_base64: String,
+        mime: String,
+        start_sec: f64,
+        autoplay: bool,
+        duration_hint: Option<f64>,
+    ) -> Result<u64, String> {
+        let bytes = BASE64
+            .decode(data_base64.as_bytes())
+            .map_err(|e| format!("Invalid audio base64: {e}"))?;
+        let d = self.decks.get(deck).ok_or_else(|| format!("Invalid deck {deck}"))?;
+        let load_id = d.bump_cancel();
+        if let Ok(mut g) = d.audio.lock() {
+            g.ring.clear();
+            g.playing = autoplay;
+            g.buffering = true;
+            g.decoder_eof = false;
+            g.ended = false;
+            g.seek_base_sec = start_sec.max(0.0);
+            g.played_frames = 0;
+            g.duration_sec = duration_hint.unwrap_or(0.0);
+            g.last_error = None;
+            g.active_load_id = load_id;
+            g.has_audio_ready = false;
+        }
+        let _ = d.cmd_tx.send(DeckCmd::Load {
+            load_id,
+            spec: AudioSourceSpec::Bytes {
+                data: Arc::new(bytes),
+                mime,
+            },
+            start_sec: start_sec.max(0.0),
+            autoplay,
+            duration_hint,
+        });
+        Ok(load_id)
+    }
+
+    pub fn play(&self, deck: usize) -> Result<DeckSnapshot, String> {
+        let d = self.decks.get(deck).ok_or_else(|| format!("Invalid deck {deck}"))?;
+        let snap = {
+            let mut g = d.audio.lock().map_err(|_| "deck lock poisoned".to_string())?;
+            if g.ended {
+                let load_id = g.active_load_id;
+                g.ended = false;
+                g.playing = true;
+                let _ = d.cmd_tx.send(DeckCmd::Seek { load_id, sec: 0.0 });
+            } else {
+                g.playing = true;
+            }
+            g.snapshot(deck)
+        };
+        emit_deck_snapshot(&self.app, &snap);
+        Ok(snap)
+    }
+
+    pub fn pause(&self, deck: usize) -> Result<DeckSnapshot, String> {
+        let d = self.decks.get(deck).ok_or_else(|| format!("Invalid deck {deck}"))?;
+        let snap = {
+            let mut g = d.audio.lock().map_err(|_| "deck lock poisoned".to_string())?;
+            g.playing = false;
+            g.snapshot(deck)
+        };
+        emit_deck_snapshot(&self.app, &snap);
+        Ok(snap)
+    }
+
+    pub fn seek(&self, deck: usize, sec: f64) -> Result<DeckSnapshot, String> {
+        let d = self.decks.get(deck).ok_or_else(|| format!("Invalid deck {deck}"))?;
+        let clamped = sec.max(0.0);
+        let (load_id, snap) = {
+            let mut g = d.audio.lock().map_err(|_| "deck lock poisoned".to_string())?;
+            let load_id = g.active_load_id;
+            g.ring.clear();
+            g.buffering = true;
+            g.decoder_eof = false;
+            g.ended = false;
+            g.seek_base_sec = clamped;
+            g.played_frames = 0;
+            (load_id, g.snapshot(deck))
+        };
+        let _ = d.cmd_tx.send(DeckCmd::Seek {
+            load_id,
+            sec: clamped,
+        });
+        emit_deck_snapshot(&self.app, &snap);
+        Ok(snap)
+    }
+
+    pub fn stop(&self, deck: usize) -> Result<(), String> {
+        let d = self.decks.get(deck).ok_or_else(|| format!("Invalid deck {deck}"))?;
+        let _load_id = d.bump_cancel();
+        let snap = {
+            let mut g = d.audio.lock().map_err(|_| "deck lock poisoned".to_string())?;
+            g.ring.clear();
+            g.playing = false;
+            g.buffering = false;
+            g.decoder_eof = false;
+            g.ended = false;
+            g.seek_base_sec = 0.0;
+            g.played_frames = 0;
+            g.duration_sec = 0.0;
+            g.last_error = None;
+            g.active_load_id = 0;
+            g.has_audio_ready = false;
+            g.rms_sq_avg = 0.0;
+            g.snapshot(deck)
+        };
+        let _ = d.cmd_tx.send(DeckCmd::Stop);
+        emit_deck_snapshot(&self.app, &snap);
+        Ok(())
+    }
+
+    pub fn set_volume(&self, deck: usize, volume: f32) -> Result<(), String> {
+        let d = self.decks.get(deck).ok_or_else(|| format!("Invalid deck {deck}"))?;
+        if let Ok(mut g) = d.audio.lock() {
+            g.gain = volume.clamp(0.0, 1.0);
+        }
+        Ok(())
+    }
+
+    pub fn set_filters(&self, deck: usize, lowpass_hz: f32, highpass_hz: f32) -> Result<(), String> {
+        let d = self.decks.get(deck).ok_or_else(|| format!("Invalid deck {deck}"))?;
+        let sr = self.output_sample_rate;
+        if let Ok(mut g) = d.audio.lock() {
+            g.lowpass.set_lowpass(lowpass_hz, sr);
+            g.highpass.set_highpass(highpass_hz, sr);
+        }
+        Ok(())
+    }
+
+    pub fn state(&self, deck: usize) -> Result<DeckSnapshot, String> {
+        let d = self.decks.get(deck).ok_or_else(|| format!("Invalid deck {deck}"))?;
+        let g = d.audio.lock().map_err(|_| "deck lock poisoned".to_string())?;
+        Ok(g.snapshot(deck))
+    }
+}
+
+fn emit_deck_snapshot(app: &AppHandle, snap: &DeckSnapshot) {
+    auth::emit_bridge_event(app, "audio.state", &serde_json::to_value(snap).unwrap_or(json!({})));
+}
+
+fn spawn_deck_worker(deck_idx: usize, output_sample_rate: u32, app: AppHandle) -> DeckHandle {
+    let audio = Arc::new(Mutex::new(DeckAudioBuffer::new(output_sample_rate)));
+    let (cmd_tx, cmd_rx) = mpsc::channel::<DeckCmd>();
+    let latest_load_id = Arc::new(AtomicU64::new(0));
+    let cancel_io = Arc::new(Mutex::new(Arc::new(AtomicBool::new(false))));
+
+    let audio_w = Arc::clone(&audio);
+    let latest_w = Arc::clone(&latest_load_id);
+    let cancel_w = Arc::clone(&cancel_io);
+
+    std::thread::Builder::new()
+        .name(format!("aura-audio-deck-{deck_idx}"))
+        .spawn(move || {
+            let max_ring_samples = output_sample_rate as usize * 2 * RING_SECONDS;
+            let mut active_spec: Option<AudioSourceSpec> = None;
+            let mut active_track: Option<OpenedTrack> = None;
+            let mut active_load_id = 0u64;
+            let mut resampler = StereoResampler::new();
+            let mut interleaved_scratch = Vec::<f32>::with_capacity(8192);
+            let mut resampled_scratch = Vec::<f32>::with_capacity(8192);
+            let mut last_decoded_sec = 0.0f64;
+            let mut reopen_retries = 0u32;
+
+            loop {
+                let cmd = if active_track.is_some() {
+                    cmd_rx.try_recv().ok()
+                } else {
+                    match cmd_rx.recv() {
+                        Ok(c) => Some(c),
+                        Err(_) => break,
+                    }
+                };
+
+                if let Some(cmd) = cmd {
+                    match cmd {
+                        DeckCmd::Stop => {
+                            active_track = None;
+                            active_spec = None;
+                            active_load_id = 0;
+                            resampler.reset();
+                            continue;
+                        }
+                        DeckCmd::Load {
+                            load_id,
+                            spec,
+                            start_sec,
+                            autoplay,
+                            duration_hint,
+                        } => {
+                            if load_id != latest_w.load(Ordering::SeqCst) {
+                                continue;
+                            }
+                            active_track = None;
+                            active_spec = Some(spec.clone());
+                            active_load_id = load_id;
+                            resampler.reset();
+                            last_decoded_sec = start_sec;
+                            reopen_retries = 0;
+
+                            let stop_flag = cancel_w.lock().map(|g| Arc::clone(&*g)).unwrap_or_else(|_| Arc::new(AtomicBool::new(false)));
+                            match open_symphonia_source(&spec, &stop_flag) {
+                                Ok(mut track) => {
+                                    if load_id != latest_w.load(Ordering::SeqCst) {
+                                        continue;
+                                    }
+                                    if start_sec > 0.25 {
+                                        if let Some(time) = Time::try_from_secs_f64(start_sec) {
+                                            let _ = track.format.seek(
+                                                SeekMode::Accurate,
+                                                SeekTo::Time {
+                                                    time,
+                                                    track_id: Some(track.track_id),
+                                                },
+                                            );
+                                            track.decoder.reset();
+                                        }
+                                    }
+                                    let dur = track.duration_sec.or(duration_hint).unwrap_or(0.0);
+                                    let snap = {
+                                        let mut g = audio_w.lock().unwrap();
+                                        if g.active_load_id == load_id {
+                                            g.duration_sec = dur;
+                                            g.playing = autoplay;
+                                            g.buffering = false;
+                                            g.has_audio_ready = true;
+                                        }
+                                        g.snapshot(deck_idx)
+                                    };
+                                    emit_deck_snapshot(&app, &snap);
+                                    active_track = Some(track);
+                                }
+                                Err(err) => {
+                                    if load_id == latest_w.load(Ordering::SeqCst) {
+                                        let snap = {
+                                            let mut g = audio_w.lock().unwrap();
+                                            if g.active_load_id == load_id {
+                                                g.playing = false;
+                                                g.buffering = false;
+                                                g.last_error = Some(err);
+                                            }
+                                            g.snapshot(deck_idx)
+                                        };
+                                        emit_deck_snapshot(&app, &snap);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        DeckCmd::Seek { load_id, sec } => {
+                            if load_id != active_load_id {
+                                continue;
+                            }
+                            if let Some(ref mut track) = active_track {
+                                if let Some(time) = Time::try_from_secs_f64(sec.max(0.0)) {
+                                    let res = track
+                                        .format
+                                        .seek(
+                                            SeekMode::Accurate,
+                                            SeekTo::Time {
+                                                time,
+                                                track_id: Some(track.track_id),
+                                            },
+                                        )
+                                        .or_else(|_| {
+                                            track.format.seek(
+                                                SeekMode::Coarse,
+                                                SeekTo::Time {
+                                                    time,
+                                                    track_id: Some(track.track_id),
+                                                },
+                                            )
+                                        });
+                                    if let Ok(seeked) = res {
+                                        track.decoder.reset();
+                                        resampler.reset();
+                                        let actual = track
+                                            .time_base
+                                            .and_then(|tb| tb.calc_time(seeked.actual_ts))
+                                            .map(|t| t.as_secs_f64())
+                                            .unwrap_or(sec);
+                                        last_decoded_sec = actual;
+                                        let mut g = audio_w.lock().unwrap();
+                                        if g.active_load_id == load_id {
+                                            g.ring.clear();
+                                            g.seek_base_sec = actual;
+                                            g.played_frames = 0;
+                                            g.decoder_eof = false;
+                                            g.ended = false;
+                                            g.buffering = false;
+                                        }
+                                        let snap = g.snapshot(deck_idx);
+                                        drop(g);
+                                        emit_deck_snapshot(&app, &snap);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                }
+
+                let Some(ref mut track) = active_track else {
+                    continue;
+                };
+                if active_load_id != latest_w.load(Ordering::SeqCst) {
+                    active_track = None;
+                    continue;
+                }
+
+                let ring_len = { audio_w.lock().map(|g| g.ring.len()).unwrap_or(0) };
+                if ring_len >= max_ring_samples {
+                    std::thread::sleep(Duration::from_millis(15));
+                    continue;
+                }
+
+                match track.format.next_packet() {
+                    Ok(Some(pkt)) => {
+                        if pkt.track_id != track.track_id {
+                            continue;
+                        }
+                        if let Some(tb) = track.time_base {
+                            if let Some(t) = tb.calc_time(pkt.pts) {
+                                last_decoded_sec = t.as_secs_f64();
+                            }
+                        }
+                        reopen_retries = 0;
+                        if let Ok(decoded) = track.decoder.decode_ref(&pkt.as_packet_ref()) {
+                            let frames = decoded.frames();
+                            if frames > 0 {
+                                let spec = decoded.spec();
+                                let sr = spec.rate().max(8_000);
+                                let ch = spec.channels().count().max(1);
+                                track.src_sample_rate = sr;
+                                interleaved_scratch.clear();
+                                decoded.copy_to_vec_interleaved(&mut interleaved_scratch);
+                                let needed = frames * ch;
+                                resampler.push_interleaved(
+                                    &interleaved_scratch[..needed.min(interleaved_scratch.len())],
+                                    ch,
+                                    sr,
+                                    output_sample_rate,
+                                    &mut resampled_scratch,
+                                );
+                                if !resampled_scratch.is_empty() {
+                                    let mut g = audio_w.lock().unwrap();
+                                    if g.active_load_id == active_load_id {
+                                        g.ring.extend(resampled_scratch.iter().copied());
+                                        g.buffering = false;
+                                        g.has_audio_ready = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Ok(None) => {
+                        let mut g = audio_w.lock().unwrap();
+                        if g.active_load_id == active_load_id {
+                            g.decoder_eof = true;
+                            g.buffering = false;
+                        }
+                        active_track = None;
+                    }
+                    Err(SymphoniaError::ResetRequired) => {
+                        track.decoder.reset();
+                    }
+                    Err(SymphoniaError::IoError(ref e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                        let mut g = audio_w.lock().unwrap();
+                        if g.active_load_id == active_load_id {
+                            g.decoder_eof = true;
+                            g.buffering = false;
+                        }
+                        active_track = None;
+                    }
+                    Err(e) => {
+                        if active_load_id != latest_w.load(Ordering::SeqCst) {
+                            active_track = None;
+                            continue;
+                        }
+                        if reopen_retries < 2 {
+                            if let Some(ref spec) = active_spec {
+                                reopen_retries += 1;
+                                std::thread::sleep(Duration::from_millis(250 * u64::from(reopen_retries)));
+                                let stop_flag = cancel_w.lock().map(|g| Arc::clone(&*g)).unwrap_or_else(|_| Arc::new(AtomicBool::new(false)));
+                                if let Ok(mut reopened) = open_symphonia_source(spec, &stop_flag) {
+                                    if last_decoded_sec > 0.25 {
+                                        if let Some(time) = Time::try_from_secs_f64(last_decoded_sec) {
+                                            let _ = reopened.format.seek(
+                                                SeekMode::Accurate,
+                                                SeekTo::Time {
+                                                    time,
+                                                    track_id: Some(reopened.track_id),
+                                                },
+                                            );
+                                            reopened.decoder.reset();
+                                        }
+                                    }
+                                    active_track = Some(reopened);
+                                    continue;
+                                }
+                            }
+                        }
+                        let snap = {
+                            let mut g = audio_w.lock().unwrap();
+                            if g.active_load_id == active_load_id {
+                                g.last_error = Some(format!("Audio stream error: {e}"));
+                                g.playing = false;
+                                g.buffering = false;
+                            }
+                            g.snapshot(deck_idx)
+                        };
+                        emit_deck_snapshot(&app, &snap);
+                        active_track = None;
+                    }
+                }
+            }
+        })
+        .expect("failed to spawn native audio decoder thread");
+
+    DeckHandle {
+        audio,
+        cmd_tx,
+        latest_load_id,
+        cancel_io,
+    }
+}
+
+fn detect_default_output_sample_rate() -> Option<u32> {
+    let host = cpal::default_host();
+    let device = host.default_output_device()?;
+    let config = device.default_output_config().ok()?;
+    Some(config.sample_rate().0)
+}
+
+fn render_mixed_stereo(
+    out: &mut [f32],
+    channels: usize,
+    deck0: &Arc<Mutex<DeckAudioBuffer>>,
+    deck1: &Arc<Mutex<DeckAudioBuffer>>,
+) {
+    for s in out.iter_mut() {
+        *s = 0.0;
+    }
+    if channels == 0 {
+        return;
+    }
+    let frames = out.len() / channels;
+    for deck in [deck0, deck1] {
+        let Ok(mut g) = deck.try_lock() else { continue };
+        if !g.playing {
+            continue;
+        }
+        let mut played = 0u64;
+        let mut sq_sum = 0.0f32;
+        for f in 0..frames {
+            let (Some(raw_l), Some(raw_r)) = (g.ring.pop_front(), g.ring.pop_front()) else {
+                if g.decoder_eof {
+                    g.ended = true;
+                    g.playing = false;
+                    g.buffering = false;
+                } else {
+                    g.buffering = true;
+                }
+                break;
+            };
+            g.buffering = false;
+            played += 1;
+            let (l, r) = g.highpass.process(raw_l, raw_r);
+            let (l, r) = g.lowpass.process(l, r);
+            let gl = l * g.gain;
+            let gr = r * g.gain;
+            sq_sum += 0.5 * (gl * gl + gr * gr);
+
+            let base = f * channels;
+            if channels == 1 {
+                out[base] = (out[base] + 0.5 * (gl + gr)).clamp(-1.0, 1.0);
+            } else {
+                out[base] = (out[base] + gl).clamp(-1.0, 1.0);
+                out[base + 1] = (out[base + 1] + gr).clamp(-1.0, 1.0);
+            }
+        }
+        if played > 0 {
+            g.played_frames += played;
+            let avg = sq_sum / played as f32;
+            g.rms_sq_avg = g.rms_sq_avg * 0.7 + avg * 0.3;
+        }
+    }
+}
+
+fn start_cpal_output(
+    deck0: Arc<Mutex<DeckAudioBuffer>>,
+    deck1: Arc<Mutex<DeckAudioBuffer>>,
+    expected_sr: u32,
+) -> Result<cpal::Stream, String> {
+    let host = cpal::default_host();
+    let device = host
+        .default_output_device()
+        .ok_or_else(|| "No default audio output device".to_string())?;
+    let default_cfg = device
+        .default_output_config()
+        .map_err(|e| format!("Failed querying audio device config: {e}"))?;
+    let sample_format = default_cfg.sample_format();
+    let mut cfg: cpal::StreamConfig = default_cfg.into();
+    cfg.sample_rate = cpal::SampleRate(expected_sr);
+    let channels = cfg.channels as usize;
+
+    let err_fn = |err| {
+        let _ = err;
+    };
+
+    let stream = match sample_format {
+        cpal::SampleFormat::F32 => device
+            .build_output_stream(
+                &cfg,
+                move |data: &mut [f32], _| {
+                    render_mixed_stereo(data, channels, &deck0, &deck1);
+                },
+                err_fn,
+                None,
+            )
+            .map_err(|e| format!("build_output_stream(f32): {e}"))?,
+        cpal::SampleFormat::I16 => {
+            let mut f32_buf = Vec::<f32>::new();
+            device
+                .build_output_stream(
+                    &cfg,
+                    move |data: &mut [i16], _| {
+                        f32_buf.resize(data.len(), 0.0);
+                        render_mixed_stereo(&mut f32_buf, channels, &deck0, &deck1);
+                        for (dst, &src) in data.iter_mut().zip(f32_buf.iter()) {
+                            *dst = (src * i16::MAX as f32).clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| format!("build_output_stream(i16): {e}"))?
+        }
+        cpal::SampleFormat::U16 => {
+            let mut f32_buf = Vec::<f32>::new();
+            device
+                .build_output_stream(
+                    &cfg,
+                    move |data: &mut [u16], _| {
+                        f32_buf.resize(data.len(), 0.0);
+                        render_mixed_stereo(&mut f32_buf, channels, &deck0, &deck1);
+                        for (dst, &src) in data.iter_mut().zip(f32_buf.iter()) {
+                            *dst = ((src * 0.5 + 0.5) * u16::MAX as f32).clamp(0.0, u16::MAX as f32) as u16;
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| format!("build_output_stream(u16): {e}"))?
+        }
+        other => return Err(format!("Unsupported cpal sample format: {other:?}")),
+    };
+
+    stream
+        .play()
+        .map_err(|e| format!("Failed starting audio output stream: {e}"))?;
+    Ok(stream)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioLoadParams {
+    pub deck: usize,
+    pub url: Option<String>,
+    pub data_base64: Option<String>,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub start_sec: f64,
+    #[serde(default = "default_true")]
+    pub autoplay: bool,
+    pub duration_hint: Option<f64>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+pub fn handle_audio_bridge(
+    svc: &NativeAudioService,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    match method {
+        "audio.load" => {
+            let p: AudioLoadParams =
+                serde_json::from_value(params).map_err(|e| format!("Invalid audio.load params: {e}"))?;
+            let load_id = if let Some(b64) = p.data_base64 {
+                svc.load_bytes(p.deck, b64, p.mime, p.start_sec, p.autoplay, p.duration_hint)?
+            } else if let Some(url) = p.url {
+                svc.load(p.deck, url, p.mime, p.headers, p.start_sec, p.autoplay, p.duration_hint)?
+            } else {
+                return Err("audio.load requires url or dataBase64".to_string());
+            };
+            Ok(json!({ "loadId": load_id }))
+        }
+        "audio.play" => {
+            let deck = params.get("deck").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            Ok(serde_json::to_value(svc.play(deck)?).unwrap_or(json!({})))
+        }
+        "audio.pause" => {
+            let deck = params.get("deck").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            Ok(serde_json::to_value(svc.pause(deck)?).unwrap_or(json!({})))
+        }
+        "audio.seek" => {
+            let deck = params.get("deck").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let sec = params.get("sec").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            Ok(serde_json::to_value(svc.seek(deck, sec)?).unwrap_or(json!({})))
+        }
+        "audio.stop" => {
+            let deck = params.get("deck").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            svc.stop(deck)?;
+            Ok(json!({}))
+        }
+        "audio.setVolume" => {
+            let deck = params.get("deck").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let vol = params.get("volume").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+            svc.set_volume(deck, vol)?;
+            Ok(json!({}))
+        }
+        "audio.setFilters" => {
+            let deck = params.get("deck").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let lp = params.get("lowpassHz").and_then(|v| v.as_f64()).unwrap_or(20_000.0) as f32;
+            let hp = params.get("highpassHz").and_then(|v| v.as_f64()).unwrap_or(20.0) as f32;
+            svc.set_filters(deck, lp, hp)?;
+            Ok(json!({}))
+        }
+        "audio.state" => {
+            let deck = params.get("deck").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            Ok(serde_json::to_value(svc.state(deck)?).unwrap_or(json!({})))
+        }
+        _ => Err(format!("Unknown audio method: {method}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_and_seeks_youtube_itag140_fixture_to_end() {
+        let fixture = PathBuf::from("/Users/spandandhage/.gemini/antigravity/brain/2d9f671c-7f81-4ea8-81c1-a0c3e9793a01/scratch/ashke_140.m4a");
+        if !fixture.exists() {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let spec = AudioSourceSpec::Url {
+            url: fixture.to_string_lossy().into_owned(),
+            mime: "audio/mp4".to_string(),
+            headers: HashMap::new(),
+        };
+        let mut track = open_symphonia_source(&spec, &stop).expect("open ashke_140.m4a");
+        assert_eq!(track.src_sample_rate, 44_100);
+
+        // Seek past the 1:09 mark (75.0s) and verify timestamps advance to end-of-track (> 215s).
+        let seek_time = Time::try_from_secs_f64(75.0).unwrap();
+        let seeked = track
+            .format
+            .seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time: seek_time,
+                    track_id: Some(track.track_id),
+                },
+            )
+            .expect("seek to 75s");
+        track.decoder.reset();
+        let seek_sec = track
+            .time_base
+            .and_then(|tb| tb.calc_time(seeked.actual_ts))
+            .map(|t| t.as_secs_f64())
+            .unwrap_or(0.0);
+        assert!(seek_sec >= 74.0 && seek_sec <= 76.0, "seeked to {seek_sec}s");
+
+        let mut decoded_frames = 0usize;
+        let mut last_sec = seek_sec;
+        loop {
+            match track.format.next_packet() {
+                Ok(Some(pkt)) => {
+                    if pkt.track_id != track.track_id {
+                        continue;
+                    }
+                    if let Some(tb) = track.time_base {
+                        if let Some(t) = tb.calc_time(pkt.pts) {
+                            last_sec = t.as_secs_f64();
+                        }
+                    }
+                    let decoded = track.decoder.decode_ref(&pkt.as_packet_ref()).expect("decode frame");
+                    decoded_frames += decoded.frames();
+                }
+                Ok(None) => break,
+                Err(SymphoniaError::IoError(ref e)) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+                Err(e) => panic!("unexpected decode error: {e}"),
+            }
+        }
+        assert!(decoded_frames > 44_100 * 130, "expected >130s decoded after 75s, got {decoded_frames} frames");
+        assert!(last_sec > 215.0, "expected full track past 215s, ended at {last_sec}s");
+    }
+
+    #[test]
+    fn stereo_resampler_preserves_frame_count_and_handles_rate_conversion() {
+        let mut r = StereoResampler::new();
+        let mut out = Vec::new();
+        let input: Vec<f32> = (0..1024).flat_map(|i| [i as f32 * 0.001, -(i as f32 * 0.001)]).collect();
+        r.push_interleaved(&input, 2, 44_100, 48_000, &mut out);
+        let out_frames = out.len() / 2;
+        // 1024 * 48000 / 44100 ≈ 1114
+        assert!(out_frames >= 1110 && out_frames <= 1116, "got {out_frames} frames");
+    }
+}

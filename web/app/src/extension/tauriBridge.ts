@@ -58,9 +58,29 @@ function wireExternalLinks(bridge: Bridge): void {
 }
 
 let loopbackPort: number | null = null;
+let nativeAudioSupported = false;
 
 export function getLoopbackPort(): number | null {
   return loopbackPort;
+}
+
+export function hasNativeDesktopAudio(): boolean {
+  return isTauriDesktop() && nativeAudioSupported;
+}
+
+export async function callDesktopAudio<T = Record<string, unknown>>(
+  method: string,
+  params: Record<string, unknown>,
+): Promise<T> {
+  const internals = tauriInternals();
+  if (!internals) throw new Error('Desktop bridge unavailable');
+  const res = await internals.invoke<RustBridgeResult>('bridge_call', {
+    call: { method, params },
+  });
+  if (!res.ok) {
+    throw new BridgeCallError('unavailable', res.error ?? `Desktop audio error for ${method}`);
+  }
+  return (res.result ?? {}) as T;
 }
 
 export async function registerDesktopStreamProxy(
@@ -160,10 +180,14 @@ export async function detectTauriBridge(): Promise<DetectedExtension | null> {
 
   try {
     wireExternalLinks(bridge);
-    const raw = (await bridge.call('ping', {})) as ResultOf<'ping'> & { loopbackPort?: number };
+    const raw = (await bridge.call('ping', {})) as ResultOf<'ping'> & {
+      loopbackPort?: number;
+      nativeAudio?: boolean;
+    };
     if (typeof raw?.loopbackPort === 'number' && raw.loopbackPort > 0) {
       loopbackPort = raw.loopbackPort;
     }
+    nativeAudioSupported = raw?.nativeAudio === true;
     const info: ResultOf<'ping'> = {
       version: raw?.version ?? '2.0.0',
       protocol: raw?.protocol ?? 1,

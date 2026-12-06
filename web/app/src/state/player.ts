@@ -2,6 +2,8 @@ import type { DetectedExtension } from '@aura/shared/bridge';
 import { create } from 'zustand';
 import type { Track } from '@/data/music/types';
 import { extensionQueryKey } from '@/extension/useExtension';
+import { hasNativeDesktopAudio } from '@/extension/tauriBridge';
+import { DesktopAudioElement } from '@/playback/nativeAudio';
 import { artworkAtPixels } from '@/lib/artwork';
 import { queryClient } from '@/lib/queryClient';
 import { extendStation } from '@/playback/queue/builder';
@@ -148,12 +150,18 @@ function getDecks(): Promise<Deck[]> {
     // Shaka, YouTube.js and googlevideo are the heavy part of the app; they
     // load on the first play, not with the page (prompt §3).
     const { YouTubeEngine } = await import('@/playback/youtube/engine');
+    const useNative = hasNativeDesktopAudio();
     decks = [0, 1].map((n) => {
-      const audio = new Audio();
-      audio.preload = 'auto';
-      // Media from another origin is silent inside an AudioContext unless it
-      // is fetched with CORS (prompt §6, the Web Audio caveat).
-      audio.crossOrigin = 'anonymous';
+      let audio: HTMLAudioElement;
+      if (useNative) {
+        audio = new DesktopAudioElement(n) as unknown as HTMLAudioElement;
+      } else {
+        audio = new Audio();
+        audio.preload = 'auto';
+        // Media from another origin is silent inside an AudioContext unless it
+        // is fetched with CORS (prompt §6, the Web Audio caveat).
+        audio.crossOrigin = 'anonymous';
+      }
       const engine = new YouTubeEngine(audio);
       const deck: Deck = { engine, audio, gain: 1 };
       engine.onFatal = (videoId, message) => {

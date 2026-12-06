@@ -1,6 +1,7 @@
 import { fetchJson, findLossless, reportLoadFailures, useAddons, type LosslessResult } from '@/addons/client';
 import { findJioSaavn, type SaavnStream } from '@/addons/jiosaavn';
 import { getOfflineTrack } from '@/data/download/offlineStore';
+import { asDesktopAudio } from '@/playback/nativeAudio';
 import { consumePrewarmedStream, getPrewarmedStream } from '@/playback/losslessPreload';
 import { SabrStreamingAdapter } from 'googlevideo/sabr-streaming-adapter';
 import { buildSabrFormat } from 'googlevideo/utils';
@@ -8,7 +9,7 @@ import shaka from 'shaka-player/dist/shaka-player.compiled';
 import { Constants, Utils, YT, type Innertube } from 'youtubei.js/web';
 import { timed, trackLog } from '../trackLog';
 import { botguard } from './botguard';
-import { isMacDesktop, isTauriDesktop, registerDesktopStreamProxy } from '@/extension/tauriBridge';
+import { hasNativeDesktopAudio, isMacDesktop, isTauriDesktop, registerDesktopStreamProxy } from '@/extension/tauriBridge';
 import { ytAuthSnapshot } from '@/extension/useYtAuth';
 import { bridgeYtFetch, getInnertube, getSignedInnertube } from './innertube';
 import { headersToGenericObject, makeResponse } from './shakaHelpers';
@@ -168,8 +169,9 @@ export class YouTubeEngine {
     }
     const resumeAt = this.audio.currentTime;
     const current = this.current;
+    const native = asDesktopAudio(this.audio);
     if (current) {
-      if (this.player && Math.abs(this.retriedStallAt - resumeAt) > 1) {
+      if (this.player && !native?.isNativeActive && Math.abs(this.retriedStallAt - resumeAt) > 1) {
         this.retriedStallAt = resumeAt;
         this.lastProgressAt = performance.now();
         trackLog.w(`Playback stalled at ${resumeAt.toFixed(1)}s; retrying stream`, current.videoId);
@@ -235,7 +237,7 @@ export class YouTubeEngine {
         },
       },
     });
-    await player.attach(this.audio);
+    await player.attach(asDesktopAudio(this.audio)?.htmlElement ?? this.audio);
     player.addEventListener('error', (event) => this.onShakaError((event as unknown as { detail: shaka.util.Error }).detail));
     this.player = player;
     return player;
@@ -283,21 +285,36 @@ export class YouTubeEngine {
           this.direct = null;
           this.current = null;
 
-          const blobUrl = URL.createObjectURL(offline.audioBlob);
-          this.audio.src = blobUrl;
-          if (startSec > 0) {
-            this.audio.currentTime = startSec;
+          const native = asDesktopAudio(this.audio);
+          if (native && hasNativeDesktopAudio()) {
+            const { blobToBase64 } = await import('@/data/download/offlineStore');
+            const b64 = await blobToBase64(offline.audioBlob);
+            this.checkCurrent(generation);
+            await native.loadNativeBase64(
+              b64,
+              offline.mimeType,
+              startSec,
+              autoplay,
+              offline.track.durationSec || undefined,
+            );
+            this.checkCurrent(generation);
+          } else {
+            const blobUrl = URL.createObjectURL(offline.audioBlob);
+            this.audio.src = blobUrl;
+            if (startSec > 0) {
+              this.audio.currentTime = startSec;
+            }
+            this.checkCurrent(generation);
+            if (autoplay) {
+              await this.audio.play().catch((error: unknown) => {
+                if (error instanceof DOMException && error.name === 'NotAllowedError') {
+                  trackLog.w('autoplay was blocked by the browser; waiting for a tap', videoId);
+                } else throw error;
+              });
+            }
+            await this.firstAudio(generation);
+            this.checkCurrent(generation);
           }
-          this.checkCurrent(generation);
-          if (autoplay) {
-            await this.audio.play().catch((error: unknown) => {
-              if (error instanceof DOMException && error.name === 'NotAllowedError') {
-                trackLog.w('autoplay was blocked by the browser; waiting for a tap', videoId);
-              } else throw error;
-            });
-          }
-          await this.firstAudio(generation);
-          this.checkCurrent(generation);
           const track: LoadedTrack = {
             videoId,
             title: hint?.title || offline.track.title || '',
@@ -325,42 +342,69 @@ export class YouTubeEngine {
       if (prewarmed && tryAddons) {
         try {
           trackLog.i(`starting directly with pre-warmed ${prewarmed.format}`, videoId);
-          const player = await this.ensurePlayer();
-          this.checkCurrent(generation);
-          if (player.getMediaElement() !== this.audio) {
-            await player.attach(this.audio);
-          }
-          await player.unload();
-          this.checkCurrent(generation);
-          this.audio.crossOrigin = prewarmed.cors ? 'anonymous' : null;
-          this.adapter?.dispose();
-          this.adapter = null;
-          this.direct = null;
-          this.current = null;
-          for (const scheme of ['http', 'https']) {
-            shaka.net.NetworkingEngine.registerScheme(
-              scheme,
-              shaka.net.HttpFetchPlugin.parse,
-              shaka.net.NetworkingEngine.PluginPriority.FALLBACK,
+          const native = asDesktopAudio(this.audio);
+          if (
+            native &&
+            hasNativeDesktopAudio() &&
+            prewarmed.mime !== 'application/x-mpegURL' &&
+            prewarmed.mime !== 'application/dash+xml'
+          ) {
+            await this.player?.unload().catch(() => {});
+            this.checkCurrent(generation);
+            this.adapter?.dispose();
+            this.adapter = null;
+            this.direct = null;
+            this.current = null;
+            await native.loadNativeUrl(
+              prewarmed.url,
+              prewarmed.mime,
+              startSec,
+              autoplay,
+              prewarmed.durationSec || undefined,
             );
+            this.checkCurrent(generation);
+          } else {
+            if (native) await native.useHtmlAudio();
+            const player = await this.ensurePlayer();
+            this.checkCurrent(generation);
+            const targetEl = native?.htmlElement ?? this.audio;
+            if (player.getMediaElement() !== targetEl) {
+              await player.attach(targetEl);
+            }
+            await player.unload();
+            this.checkCurrent(generation);
+            this.audio.crossOrigin = prewarmed.cors ? 'anonymous' : null;
+            this.adapter?.dispose();
+            this.adapter = null;
+            this.direct = null;
+            this.current = null;
+            for (const scheme of ['http', 'https']) {
+              shaka.net.NetworkingEngine.registerScheme(
+                scheme,
+                shaka.net.HttpFetchPlugin.parse,
+                shaka.net.NetworkingEngine.PluginPriority.FALLBACK,
+              );
+            }
+            await player.load(prewarmed.url, startSec, prewarmed.mime);
+            this.checkCurrent(generation);
+            if (startSec === 0 && this.audio.currentTime > 0.5) this.audio.currentTime = 0;
+            if (autoplay) {
+              await this.audio.play().catch((error: unknown) => {
+                if (error instanceof DOMException && error.name === 'NotAllowedError') {
+                  trackLog.w('autoplay was blocked by the browser; waiting for a tap', videoId);
+                } else throw error;
+              });
+            }
+            await this.firstAudio(generation);
+            this.checkCurrent(generation);
           }
-          await player.load(prewarmed.url, startSec, prewarmed.mime);
-          this.checkCurrent(generation);
-          if (startSec === 0 && this.audio.currentTime > 0.5) this.audio.currentTime = 0;
-          if (autoplay) {
-            await this.audio.play().catch((error: unknown) => {
-              if (error instanceof DOMException && error.name === 'NotAllowedError') {
-                trackLog.w('autoplay was blocked by the browser; waiting for a tap', videoId);
-              } else throw error;
-            });
-          }
-          await this.firstAudio(generation);
-          this.checkCurrent(generation);
           const track: LoadedTrack = {
             videoId,
             title: hint?.title || '',
             author: hint?.artist || '',
-            durationSec: prewarmed.durationSec || Math.round(player.seekRange().end),
+            durationSec:
+              prewarmed.durationSec ||
+              Math.round(this.player?.seekRange().end ?? (Number.isFinite(this.audio.duration) ? this.audio.duration : 0)),
             thumbnails: [],
             client: prewarmed.client,
             format: prewarmed.format,
@@ -447,9 +491,23 @@ export class YouTubeEngine {
    */
   private async switchTo(track: LoadedTrack, generation: number, url: string, mime: string, client: 'ADDON' | 'JIOSAAVN', format: string, cors = true): Promise<boolean> {
     const at = this.audio.currentTime, playing = !this.audio.paused;
+    const native = asDesktopAudio(this.audio);
+    if (native && hasNativeDesktopAudio() && mime !== 'application/x-mpegURL' && mime !== 'application/dash+xml') {
+      await this.player?.unload().catch(() => {});
+      this.checkCurrent(generation);
+      this.adapter?.dispose(); this.adapter = null; this.direct = null; this.current = null;
+      await native.loadNativeUrl(url, mime, at, playing, track.durationSec || undefined);
+      this.checkCurrent(generation);
+      this.addonTrack = { ...track, client, format, loudnessDb: null };
+      this.onRecovered(this.addonTrack);
+      return true;
+    }
+
+    if (native) await native.useHtmlAudio();
     const player = await this.ensurePlayer(); this.checkCurrent(generation);
-    if (player.getMediaElement() !== this.audio) {
-      await player.attach(this.audio);
+    const targetEl = native?.htmlElement ?? this.audio;
+    if (player.getMediaElement() !== targetEl) {
+      await player.attach(targetEl);
     }
     await player.unload(); this.checkCurrent(generation);
     // A file server without CORS still plays in an element that doesn't ask for CORS (nothing here routes audio through Web Audio).
@@ -555,8 +613,61 @@ export class YouTubeEngine {
     generation: number,
   ): Promise<LoadedTrack> {
     const { videoId, client, info, signed } = resolved;
-    if (player.getMediaElement() !== this.audio) {
-      await player.attach(this.audio);
+    const direct = hasDirectAudio(info);
+    const native = asDesktopAudio(this.audio);
+
+    if (direct && native && hasNativeDesktopAudio()) {
+      const bestFmt = pickBestAudioFormat(info, ['mp4a', 'opus']);
+      if (bestFmt) {
+        await player.unload().catch(() => {});
+        this.adapter?.dispose();
+        this.adapter = null;
+        this.current = { videoId, client, signed };
+        this.direct = resolved;
+
+        let streamUrl = await bestFmt.decipher(resolved.yt.session.player);
+        this.checkCurrent(generation);
+        if (usesWebPo(client)) {
+          const pot = await botguard.mint(videoId);
+          this.checkCurrent(generation);
+          if (pot) {
+            const parsed = new URL(streamUrl);
+            parsed.searchParams.set('pot', pot);
+            streamUrl = parsed.toString();
+          }
+        }
+        const basic = info.basic_info;
+        await timed(`${client} native load`, videoId, () =>
+          native.loadNativeUrl(
+            streamUrl,
+            bestFmt.mime_type ?? 'audio/mp4',
+            startSec,
+            autoplay,
+            basic.duration ?? undefined,
+          ),
+        );
+        this.checkCurrent(generation);
+        const codec = (bestFmt.mime_type ?? '').includes('opus') ? 'opus' : 'mp4a';
+        const kbps = Math.round((bestFmt.bitrate ?? 0) / 1000);
+        return {
+          videoId,
+          title: basic.title ?? '',
+          author: basic.author ?? '',
+          durationSec: basic.duration ?? Math.round(native.duration || 0),
+          thumbnails: [...(basic.thumbnail ?? [])]
+            .map((t) => ({ url: t.url, width: t.width, height: t.height }))
+            .sort((a, b) => b.width - a.width),
+          client,
+          format: `${bestFmt.itag} ${codec} ${kbps}kbps native`,
+          loudnessDb: info.player_config?.audio_config?.loudness_db ?? null,
+        };
+      }
+    }
+
+    if (native) await native.useHtmlAudio();
+    const targetEl = native?.htmlElement ?? this.audio;
+    if (player.getMediaElement() !== targetEl) {
+      await player.attach(targetEl);
     }
     await player.unload();
     this.adapter?.dispose();
@@ -564,7 +675,6 @@ export class YouTubeEngine {
     this.current = { videoId, client, signed };
     this.direct = null;
 
-    const direct = hasDirectAudio(info);
     const manifest = direct ? await this.directManifest(resolved) : await this.sabrManifest(player, resolved);
     this.checkCurrent(generation);
     const mode = direct ? 'direct' : 'SABR';
@@ -830,6 +940,7 @@ export class YouTubeEngine {
     this.current = null;
     this.direct = null;
     await this.player?.unload();
+    await asDesktopAudio(this.audio)?.stopNative();
     this.adapter?.dispose();
     this.adapter = null;
   }
@@ -870,7 +981,7 @@ const desktopDirectPlugin: shaka.extern.SchemePlugin = (
   });
 };
 
-function pickBestAudioItag(info: YT.VideoInfo, preferredCodecs: readonly string[]): number | null {
+function pickBestAudioFormat(info: YT.VideoInfo, preferredCodecs: readonly string[]) {
   const candidates = (info.streaming_data?.adaptive_formats ?? []).filter(
     (f) =>
       f.has_audio &&
@@ -882,9 +993,13 @@ function pickBestAudioItag(info: YT.VideoInfo, preferredCodecs: readonly string[
     const matching = candidates
       .filter((f) => (f.mime_type ?? '').includes(codec))
       .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
-    if (matching[0]) return matching[0].itag;
+    if (matching[0]) return matching[0];
   }
-  return null;
+  return candidates[0] ?? null;
+}
+
+function pickBestAudioItag(info: YT.VideoInfo, preferredCodecs: readonly string[]): number | null {
+  return pickBestAudioFormat(info, preferredCodecs)?.itag ?? null;
 }
 
 function unescapeXml(value: string): string {
