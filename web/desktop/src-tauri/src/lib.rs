@@ -26,7 +26,8 @@ fn stream_tasks() -> &'static Mutex<HashMap<String, tokio::task::AbortHandle>> {
 pub(crate) fn http_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
-            .cookie_store(true)
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .tcp_keepalive(std::time::Duration::from_secs(30))
             .build()
             .expect("failed to build reqwest client")
     })
@@ -79,24 +80,24 @@ fn build_http_request(app: &AppHandle, req: HttpRequestParams) -> Result<reqwest
             }
         }
     }
-    if req.url.contains("music.youtube.com/youtubei/") {
+    if req.url.contains("music.youtube.com/") {
         if !header_map.contains_key("origin") {
             header_map.insert("origin", HeaderValue::from_static("https://music.youtube.com"));
         }
         if !header_map.contains_key("referer") {
             header_map.insert("referer", HeaderValue::from_static("https://music.youtube.com/"));
         }
-        if !header_map.contains_key("x-origin") {
+        if req.url.contains("/youtubei/") && !header_map.contains_key("x-origin") {
             header_map.insert("x-origin", HeaderValue::from_static("https://music.youtube.com"));
         }
-    } else if req.url.contains("www.youtube.com/youtubei/") {
+    } else if req.url.contains("www.youtube.com/") {
         if !header_map.contains_key("origin") {
             header_map.insert("origin", HeaderValue::from_static("https://www.youtube.com"));
         }
         if !header_map.contains_key("referer") {
             header_map.insert("referer", HeaderValue::from_static("https://www.youtube.com/"));
         }
-        if !header_map.contains_key("x-origin") {
+        if req.url.contains("/youtubei/") && !header_map.contains_key("x-origin") {
             header_map.insert("x-origin", HeaderValue::from_static("https://www.youtube.com"));
         }
     } else if req.url.contains("googlevideo.com/") && !req.url.contains("c=VISIONOS") {
@@ -166,23 +167,19 @@ fn collect_response_headers(response: &reqwest::Response) -> (HashMap<String, St
     (res_headers, content_type)
 }
 
-async fn handle_http_fetch(app: &AppHandle, params: Value) -> Result<Value, String> {
-    let req: HttpRequestParams =
-        serde_json::from_value(params).map_err(|e| format!("Invalid http request params: {e}"))?;
-    let builder = build_http_request(app, req)?;
-
-    let response = builder
-        .send()
+async fn execute_http_fetch(builder: reqwest::RequestBuilder) -> Result<Value, String> {
+    let response = tokio::time::timeout(std::time::Duration::from_secs(30), builder.send())
         .await
+        .map_err(|_| "HTTP request timed out".to_string())?
         .map_err(|e| format!("HTTP request failed: {e}"))?;
 
     let status = response.status().as_u16();
     let final_url = response.url().to_string();
     let (res_headers, content_type) = collect_response_headers(&response);
 
-    let bytes = response
-        .bytes()
+    let bytes = tokio::time::timeout(std::time::Duration::from_secs(30), response.bytes())
         .await
+        .map_err(|_| "HTTP response body timed out".to_string())?
         .map_err(|e| format!("Failed reading HTTP response body: {e}"))?;
 
     let is_binary_mime = content_type.starts_with("audio/")
@@ -208,6 +205,29 @@ async fn handle_http_fetch(app: &AppHandle, params: Value) -> Result<Value, Stri
     }))
 }
 
+async fn handle_http_fetch(app: &AppHandle, params: Value) -> Result<Value, String> {
+    let req: HttpRequestParams =
+        serde_json::from_value(params).map_err(|e| format!("Invalid http request params: {e}"))?;
+    let fetch_id = req.id.clone().filter(|s| !s.is_empty());
+    let builder = build_http_request(app, req)?;
+
+    let Some(fid) = fetch_id else {
+        return execute_http_fetch(builder).await;
+    };
+
+    let task = tokio::spawn(execute_http_fetch(builder));
+    if let Some(prev) = stream_tasks().lock().unwrap().insert(fid.clone(), task.abort_handle()) {
+        prev.abort();
+    }
+    let result = task.await;
+    stream_tasks().lock().unwrap().remove(&fid);
+    match result {
+        Ok(res) => res,
+        Err(e) if e.is_cancelled() => Err("HTTP request aborted".to_string()),
+        Err(e) => Err(format!("HTTP request failed: {e}")),
+    }
+}
+
 async fn handle_http_fetch_stream(app: &AppHandle, params: Value) -> Result<Value, String> {
     let req: HttpRequestParams =
         serde_json::from_value(params).map_err(|e| format!("Invalid stream request params: {e}"))?;
@@ -218,9 +238,9 @@ async fn handle_http_fetch_stream(app: &AppHandle, params: Value) -> Result<Valu
         .ok_or_else(|| "Missing stream id".to_string())?;
     let builder = build_http_request(app, req)?;
 
-    let mut response = builder
-        .send()
+    let mut response = tokio::time::timeout(std::time::Duration::from_secs(30), builder.send())
         .await
+        .map_err(|_| "HTTP stream request timed out".to_string())?
         .map_err(|e| format!("HTTP stream request failed: {e}"))?;
 
     let status = response.status().as_u16();
@@ -231,8 +251,8 @@ async fn handle_http_fetch_stream(app: &AppHandle, params: Value) -> Result<Valu
     let sid = stream_id.clone();
     let handle = tokio::spawn(async move {
         loop {
-            match response.chunk().await {
-                Ok(Some(chunk)) => {
+            match tokio::time::timeout(std::time::Duration::from_secs(30), response.chunk()).await {
+                Ok(Ok(Some(chunk))) => {
                     if !chunk.is_empty() {
                         auth::emit_bridge_event(
                             &app_handle,
@@ -241,7 +261,7 @@ async fn handle_http_fetch_stream(app: &AppHandle, params: Value) -> Result<Valu
                         );
                     }
                 }
-                Ok(None) => {
+                Ok(Ok(None)) => {
                     auth::emit_bridge_event(
                         &app_handle,
                         "yt.stream",
@@ -249,11 +269,19 @@ async fn handle_http_fetch_stream(app: &AppHandle, params: Value) -> Result<Valu
                     );
                     break;
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     auth::emit_bridge_event(
                         &app_handle,
                         "yt.stream",
                         &json!({ "id": sid, "error": format!("{e}") }),
+                    );
+                    break;
+                }
+                Err(_) => {
+                    auth::emit_bridge_event(
+                        &app_handle,
+                        "yt.stream",
+                        &json!({ "id": sid, "error": "HTTP stream chunk timed out" }),
                     );
                     break;
                 }

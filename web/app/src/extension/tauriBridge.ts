@@ -1,4 +1,4 @@
-import { BridgeCallError, type Bridge, type DetectedExtension } from '@aura/shared/bridge';
+import { BridgeCallError, type Bridge, type CallOptions, type DetectedExtension } from '@aura/shared/bridge';
 import type { BridgeEvent, BridgeMethod, ParamsOf, ResultOf } from '@aura/shared/bridge';
 
 interface TauriInternals {
@@ -68,16 +68,65 @@ export async function detectTauriBridge(): Promise<DetectedExtension | null> {
       if (detail) listeners.forEach((fn) => fn(detail));
     });
   }
+  let callSeq = 0;
   const bridge: Bridge = {
     transport: 'external',
-    async call<M extends BridgeMethod>(method: M, params: ParamsOf<M>): Promise<ResultOf<M>> {
-      const res = await internals.invoke<RustBridgeResult>('bridge_call', {
-        call: { method, params },
-      });
-      if (!res.ok) {
-        throw new BridgeCallError('unavailable', res.error ?? `Desktop bridge error for ${method}`);
+    call<M extends BridgeMethod>(method: M, params: ParamsOf<M>, options?: CallOptions): Promise<ResultOf<M>> {
+      const signal = options?.signal;
+      if (signal?.aborted) {
+        return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
       }
-      return res.result as ResultOf<M>;
+      const abortId = method === 'yt.fetch' ? `f-${++callSeq}-${Date.now()}` : null;
+      const payloadParams = abortId ? { ...(params as Record<string, unknown>), id: abortId } : params;
+
+      return new Promise<ResultOf<M>>((resolve, reject) => {
+        let done = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const onAbort = () => {
+          if (done) return;
+          done = true;
+          if (timer !== undefined) clearTimeout(timer);
+          if (abortId) {
+            void internals.invoke('bridge_call', { call: { method: 'yt.fetchAbort', params: { id: abortId } } }).catch(() => {});
+          }
+          reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+        };
+        if (options?.timeoutMs !== undefined) {
+          timer = setTimeout(() => {
+            if (done) return;
+            done = true;
+            signal?.removeEventListener('abort', onAbort);
+            if (abortId) {
+              void internals.invoke('bridge_call', { call: { method: 'yt.fetchAbort', params: { id: abortId } } }).catch(() => {});
+            }
+            reject(new BridgeCallError('timeout', `Desktop bridge timed out after ${options.timeoutMs} ms for ${method}`));
+          }, options.timeoutMs);
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
+
+        internals
+          .invoke<RustBridgeResult>('bridge_call', {
+            call: { method, params: payloadParams },
+          })
+          .then((res) => {
+            if (done) return;
+            done = true;
+            if (timer !== undefined) clearTimeout(timer);
+            signal?.removeEventListener('abort', onAbort);
+            if (!res.ok) {
+              reject(new BridgeCallError('unavailable', res.error ?? `Desktop bridge error for ${method}`));
+            } else {
+              resolve(res.result as ResultOf<M>);
+            }
+          })
+          .catch((err) => {
+            if (done) return;
+            done = true;
+            if (timer !== undefined) clearTimeout(timer);
+            signal?.removeEventListener('abort', onAbort);
+            reject(err);
+          });
+      });
     },
     subscribe(listener) {
       listeners.add(listener);
