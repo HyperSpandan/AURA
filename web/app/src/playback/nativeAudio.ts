@@ -143,10 +143,21 @@ export class DesktopAudioElement implements NativeDeckBridgeTarget {
     const prevEnded = this.nativeEnded;
     const prevDur = this.nativeDuration;
     const prevReady = this.nativeReadyState;
+    const estNow = this.currentTime;
 
     this.nativeStatus = snap.status;
-    this.nativeBaseTime = snap.currentTime;
-    this.nativeBasePerf = performance.now();
+    if (
+      snap.status === 'playing' &&
+      prevStatus === 'playing' &&
+      !snap.paused &&
+      !prevPaused &&
+      Math.abs(snap.currentTime - estNow) < 0.12
+    ) {
+      // Preserve smooth 60fps local interpolation clock between 150ms Rust snapshots.
+    } else {
+      this.nativeBaseTime = snap.currentTime;
+      this.nativeBasePerf = performance.now();
+    }
     if (snap.duration > 0) this.nativeDuration = snap.duration;
     this.nativePaused = snap.paused;
     this.nativeEnded = snap.ended;
@@ -173,6 +184,11 @@ export class DesktopAudioElement implements NativeDeckBridgeTarget {
         this.loadResolver = null;
         res.resolve();
       }
+    } else if (snap.status === 'error' && prevStatus !== 'error') {
+      this.stopUiTicker();
+      this.dispatch('pause');
+      this.dispatch('error');
+      return;
     }
 
     if (snap.ended && !prevEnded) {

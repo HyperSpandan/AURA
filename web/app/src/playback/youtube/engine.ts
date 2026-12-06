@@ -158,11 +158,16 @@ export class YouTubeEngine {
       }
       if (!this.audio.paused && !this.audio.ended) ensureWatch();
     });
+    audio.addEventListener('error', () => {
+      if (!this.loading && asDesktopAudio(this.audio)?.isNativeActive) {
+        this.recoverFromStall(true);
+      }
+    });
   }
 
-  private recoverFromStall(): void {
-    if (this.loading || this.audio.paused || this.audio.ended) return;
-    if (Math.abs(this.audio.currentTime - this.lastProgressTime) > 0.15) {
+  private recoverFromStall(force = false): void {
+    if (this.loading || this.audio.ended || (!force && this.audio.paused)) return;
+    if (!force && Math.abs(this.audio.currentTime - this.lastProgressTime) > 0.15) {
       this.lastProgressTime = this.audio.currentTime;
       this.lastProgressAt = performance.now();
       return;
@@ -346,7 +351,6 @@ export class YouTubeEngine {
           if (
             native &&
             hasNativeDesktopAudio() &&
-            prewarmed.mime !== 'application/x-mpegURL' &&
             prewarmed.mime !== 'application/dash+xml'
           ) {
             await this.player?.unload().catch(() => {});
@@ -492,7 +496,7 @@ export class YouTubeEngine {
   private async switchTo(track: LoadedTrack, generation: number, url: string, mime: string, client: 'ADDON' | 'JIOSAAVN', format: string, cors = true): Promise<boolean> {
     const at = this.audio.currentTime, playing = !this.audio.paused;
     const native = asDesktopAudio(this.audio);
-    if (native && hasNativeDesktopAudio() && mime !== 'application/x-mpegURL' && mime !== 'application/dash+xml') {
+    if (native && hasNativeDesktopAudio() && mime !== 'application/dash+xml') {
       await this.player?.unload().catch(() => {});
       this.checkCurrent(generation);
       this.adapter?.dispose(); this.adapter = null; this.direct = null; this.current = null;

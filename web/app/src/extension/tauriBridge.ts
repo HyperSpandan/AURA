@@ -59,6 +59,7 @@ function wireExternalLinks(bridge: Bridge): void {
 
 let loopbackPort: number | null = null;
 let nativeAudioSupported = false;
+let bridgeDetectPromise: Promise<DetectedExtension | null> | null = null;
 
 export function getLoopbackPort(): number | null {
   return loopbackPort;
@@ -66,6 +67,13 @@ export function getLoopbackPort(): number | null {
 
 export function hasNativeDesktopAudio(): boolean {
   return isTauriDesktop() && nativeAudioSupported;
+}
+
+export async function ensureNativeDesktopAudio(): Promise<boolean> {
+  if (!isTauriDesktop()) return false;
+  if (nativeAudioSupported) return true;
+  await detectTauriBridge();
+  return nativeAudioSupported;
 }
 
 export async function callDesktopAudio<T = Record<string, unknown>>(
@@ -101,7 +109,16 @@ export async function registerDesktopStreamProxy(
   }
 }
 
-export async function detectTauriBridge(): Promise<DetectedExtension | null> {
+export function detectTauriBridge(): Promise<DetectedExtension | null> {
+  if (bridgeDetectPromise) return bridgeDetectPromise;
+  bridgeDetectPromise = detectTauriBridgeOnce().then((res) => {
+    if (!res) bridgeDetectPromise = null;
+    return res;
+  });
+  return bridgeDetectPromise;
+}
+
+async function detectTauriBridgeOnce(): Promise<DetectedExtension | null> {
   const internals = tauriInternals();
   if (!internals) return null;
 

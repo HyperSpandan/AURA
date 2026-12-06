@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::f64::consts::PI;
-use std::fs::File;
-use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
@@ -23,20 +23,48 @@ use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Time, TimeBase};
 use symphonia_opus::OpusDecoder;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use url::Url;
 
 use crate::auth;
 
 const HTTP_PAGE_SIZE: usize = 256 * 1024;
-const HTTP_MAX_CACHE_PAGES: usize = 24;
-const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(12);
-const PREFETCH_AHEAD_PAGES: u64 = 3;
-const RING_SECONDS: usize = 2;
+const HTTP_MAX_CACHE_PAGES: usize = 32;
+const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(15);
+const PREFETCH_AHEAD_PAGES: u64 = 4;
+const RING_SECONDS: usize = 4;
 const VISIONOS_USER_AGENT: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 const CHROME_USER_AGENT: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+static LOG_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static LOG_MUTEX: Mutex<()> = Mutex::new(());
+
+fn init_native_log(path: PathBuf) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&path, b"");
+    let _ = LOG_PATH.set(path);
+}
+
+fn native_log(msg: &str) {
+    let Some(path) = LOG_PATH.get() else {
+        return;
+    };
+    let Ok(_guard) = LOG_MUTEX.lock() else {
+        return;
+    };
+    let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) else {
+        return;
+    };
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let _ = writeln!(f, "[{ts}] {msg}");
+}
 
 fn audio_http_client() -> Result<&'static Client, String> {
     static CLIENT: std::sync::OnceLock<Result<Client, String>> = std::sync::OnceLock::new();
@@ -131,6 +159,7 @@ struct SharedPageCache {
     pages: VecDeque<(u64, Vec<u8>)>,
     in_flight: HashSet<u64>,
     prefetch_target: Option<u64>,
+    eof_page: Option<u64>,
 }
 
 struct PageCacheSync {
@@ -245,23 +274,44 @@ impl HttpMediaSource {
 
         let initial_end = (HTTP_PAGE_SIZE - 1) as u64;
         let range_val = format!("bytes=0-{initial_end}");
-        let resp = rt.block_on(async {
-            tokio::time::timeout(
-                HTTP_IO_TIMEOUT,
-                client
-                    .get(url)
-                    .headers(headers.clone())
-                    .header(RANGE, &range_val)
-                    .send(),
-            )
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "http open timeout"))?
-            .map_err(io::Error::other)
-        })?;
-
-        if !resp.status().is_success() && resp.status() != StatusCode::PARTIAL_CONTENT {
-            return Err(io::Error::other(format!("HTTP {}", resp.status())));
+        let mut last_err = io::Error::other("http open failed");
+        let mut open_resp: Option<reqwest::Response> = None;
+        for attempt in 0..3u32 {
+            if stop.load(Ordering::Relaxed) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+            }
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(200 * u64::from(attempt)));
+            }
+            let send_res = rt.block_on(async {
+                tokio::time::timeout(
+                    HTTP_IO_TIMEOUT,
+                    client
+                        .get(url)
+                        .headers(headers.clone())
+                        .header(RANGE, &range_val)
+                        .send(),
+                )
+                .await
+            });
+            match send_res {
+                Ok(Ok(resp)) => {
+                    let code = resp.status().as_u16();
+                    if is_transient_status(code) && attempt < 2 {
+                        last_err = io::Error::other(format!("HTTP {code}"));
+                        continue;
+                    }
+                    if !resp.status().is_success() && resp.status() != StatusCode::PARTIAL_CONTENT {
+                        return Err(io::Error::other(format!("HTTP {code}")));
+                    }
+                    open_resp = Some(resp);
+                    break;
+                }
+                Ok(Err(e)) => last_err = io::Error::other(e),
+                Err(_) => last_err = io::Error::new(io::ErrorKind::TimedOut, "http open timeout"),
+            }
         }
+        let resp = open_resp.ok_or(last_err)?;
 
         if resp.status() == StatusCode::PARTIAL_CONTENT {
             let total_len = parse_content_range_total(resp.headers().get(CONTENT_RANGE));
@@ -274,8 +324,12 @@ impl HttpMediaSource {
 
             let cache = Arc::new(PageCacheSync::new());
             if let Ok(mut guard) = cache.inner.lock() {
-                guard.pages.push_back((0, bytes.to_vec()));
-                guard.prefetch_target = Some(1);
+                if bytes.is_empty() {
+                    guard.eof_page = Some(0);
+                } else {
+                    guard.pages.push_back((0, bytes.to_vec()));
+                    guard.prefetch_target = Some(1);
+                }
             }
 
             let prefetch_stop = Arc::new(AtomicBool::new(false));
@@ -299,6 +353,11 @@ impl HttpMediaSource {
                                 if let Some(base) = guard.prefetch_target {
                                     for offset in 0..PREFETCH_AHEAD_PAGES {
                                         let cand = base + offset;
+                                        if let Some(eof_p) = guard.eof_page {
+                                            if cand >= eof_p {
+                                                break;
+                                            }
+                                        }
                                         if let Some(total) = total_len {
                                             if cand.saturating_mul(HTTP_PAGE_SIZE as u64) >= total {
                                                 break;
@@ -334,13 +393,20 @@ impl HttpMediaSource {
 
                         let mut guard = pf_cache.inner.lock().unwrap();
                         guard.in_flight.remove(&page_idx);
-                        if let Ok((_, _, data)) = fetched {
-                            if !data.is_empty() && !guard.pages.iter().any(|(i, _)| *i == page_idx) {
-                                if guard.pages.len() >= HTTP_MAX_CACHE_PAGES {
-                                    guard.pages.pop_front();
+                        match fetched {
+                            Ok((status, _, data)) => {
+                                if status == StatusCode::RANGE_NOT_SATISFIABLE.as_u16() || data.is_empty() {
+                                    guard.eof_page = Some(
+                                        guard.eof_page.map_or(page_idx, |prev| prev.min(page_idx)),
+                                    );
+                                } else if !guard.pages.iter().any(|(i, _)| *i == page_idx) {
+                                    if guard.pages.len() >= HTTP_MAX_CACHE_PAGES {
+                                        guard.pages.pop_front();
+                                    }
+                                    guard.pages.push_back((page_idx, data));
                                 }
-                                guard.pages.push_back((page_idx, data));
                             }
+                            Err(_) => {}
                         }
                         pf_cache.cv.notify_all();
                     }
@@ -661,6 +727,210 @@ impl MediaSource for PatchedHeadSource {
     }
 }
 
+fn is_hls_stream(url: &str, mime_type: &str) -> bool {
+    let lower_url = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
+    let lower_mime = mime_type.to_ascii_lowercase();
+    lower_url.ends_with(".m3u8")
+        || lower_mime.contains("mpegurl")
+        || lower_mime.contains("application/x-mpegurl")
+}
+
+fn extract_attr_uri(line: &str) -> Option<&str> {
+    let idx = line.find("URI=\"")?;
+    let rest = &line[idx + 5..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+struct HlsMediaSource {
+    client: Client,
+    rt: &'static tokio::runtime::Runtime,
+    playlist_url: String,
+    headers: HeaderMap,
+    stop: Arc<AtomicBool>,
+    pending_segments: VecDeque<String>,
+    seen_segments: HashSet<String>,
+    init_loaded: bool,
+    endlist: bool,
+    buf: Vec<u8>,
+    cursor: usize,
+    pos: u64,
+    first_ext: Option<String>,
+}
+
+impl HlsMediaSource {
+    fn open(
+        url: &str,
+        request_headers: &HashMap<String, String>,
+        stop: Arc<AtomicBool>,
+    ) -> io::Result<Self> {
+        let rt = audio_tokio_rt().map_err(io::Error::other)?;
+        let client = audio_http_client().map_err(io::Error::other)?.clone();
+        let headers = build_upstream_headers(url, request_headers);
+        let mut src = Self {
+            client,
+            rt,
+            playlist_url: url.to_string(),
+            headers,
+            stop,
+            pending_segments: VecDeque::new(),
+            seen_segments: HashSet::new(),
+            init_loaded: false,
+            endlist: false,
+            buf: Vec::new(),
+            cursor: 0,
+            pos: 0,
+            first_ext: None,
+        };
+        src.resolve_initial_playlist()?;
+        Ok(src)
+    }
+
+    fn fetch_text(&self, url: &str) -> io::Result<String> {
+        let client = &self.client;
+        let headers = &self.headers;
+        self.rt.block_on(async {
+            let resp = tokio::time::timeout(HTTP_IO_TIMEOUT, client.get(url).headers(headers.clone()).send())
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "hls playlist timeout"))?
+                .map_err(io::Error::other)?;
+            let resp = resp.error_for_status().map_err(io::Error::other)?;
+            tokio::time::timeout(HTTP_IO_TIMEOUT, resp.text())
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "hls text timeout"))?
+                .map_err(io::Error::other)
+        })
+    }
+
+    fn resolve_initial_playlist(&mut self) -> io::Result<()> {
+        let text = self.fetch_text(&self.playlist_url)?;
+        if text.contains("#EXT-X-STREAM-INF") {
+            let base = Url::parse(&self.playlist_url).map_err(io::Error::other)?;
+            let mut next_is_uri = false;
+            for line in text.lines().map(str::trim) {
+                if line.starts_with("#EXT-X-STREAM-INF") {
+                    next_is_uri = true;
+                    continue;
+                }
+                if next_is_uri && !line.is_empty() && !line.starts_with('#') {
+                    if let Ok(resolved) = base.join(line) {
+                        self.playlist_url = resolved.to_string();
+                        break;
+                    }
+                    next_is_uri = false;
+                }
+            }
+            let media_text = self.fetch_text(&self.playlist_url)?;
+            self.enqueue_media_playlist(&media_text)?;
+        } else {
+            self.enqueue_media_playlist(&text)?;
+        }
+        Ok(())
+    }
+
+    fn enqueue_media_playlist(&mut self, text: &str) -> io::Result<()> {
+        let base = Url::parse(&self.playlist_url).map_err(io::Error::other)?;
+        if text.contains("#EXT-X-ENDLIST") {
+            self.endlist = true;
+        }
+        for line in text.lines().map(str::trim) {
+            if line.is_empty() {
+                continue;
+            }
+            if !self.init_loaded && line.starts_with("#EXT-X-MAP:") {
+                if let Some(uri) = extract_attr_uri(line) {
+                    if let Ok(resolved) = base.join(uri) {
+                        self.init_loaded = true;
+                        self.pending_segments.push_back(resolved.to_string());
+                    }
+                }
+                continue;
+            }
+            if line.starts_with('#') {
+                continue;
+            }
+            if let Ok(resolved) = base.join(line) {
+                let s = resolved.to_string();
+                if self.first_ext.is_none() {
+                    let clean = s.split('?').next().unwrap_or(&s);
+                    if let Some(ext) = std::path::Path::new(clean).extension().and_then(|e| e.to_str()) {
+                        self.first_ext = Some(ext.to_string());
+                    }
+                }
+                if self.seen_segments.insert(s.clone()) {
+                    if self.seen_segments.len() > 256 {
+                        self.seen_segments.clear();
+                        self.seen_segments.insert(s.clone());
+                    }
+                    self.pending_segments.push_back(s);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn load_next_segment(&mut self) -> io::Result<bool> {
+        if self.pending_segments.is_empty() && !self.endlist {
+            let text = self.fetch_text(&self.playlist_url)?;
+            self.enqueue_media_playlist(&text)?;
+        }
+        let Some(seg_url) = self.pending_segments.pop_front() else {
+            return Ok(false);
+        };
+        let client = &self.client;
+        let headers = &self.headers;
+        let bytes = self.rt.block_on(async {
+            let resp = tokio::time::timeout(HTTP_IO_TIMEOUT, client.get(&seg_url).headers(headers.clone()).send())
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "hls seg timeout"))?
+                .map_err(io::Error::other)?;
+            let resp = resp.error_for_status().map_err(io::Error::other)?;
+            tokio::time::timeout(HTTP_IO_TIMEOUT, resp.bytes())
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "hls seg body timeout"))?
+                .map_err(io::Error::other)
+        })?;
+        self.buf = bytes.to_vec();
+        self.cursor = 0;
+        Ok(!self.buf.is_empty())
+    }
+}
+
+impl Read for HlsMediaSource {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() || self.stop.load(Ordering::Relaxed) {
+            return Ok(0);
+        }
+        while self.cursor >= self.buf.len() {
+            if !self.load_next_segment()? {
+                return Ok(0);
+            }
+        }
+        let avail = self.buf.len() - self.cursor;
+        let n = out.len().min(avail);
+        out[..n].copy_from_slice(&self.buf[self.cursor..self.cursor + n]);
+        self.cursor += n;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for HlsMediaSource {
+    fn seek(&mut self, _style: SeekFrom) -> io::Result<u64> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "HLS stream is sequential"))
+    }
+}
+
+impl MediaSource for HlsMediaSource {
+    fn is_seekable(&self) -> bool {
+        false
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        None
+    }
+}
+
 fn infer_extension_from_mime(clean_mime: &str) -> Option<&'static str> {
     match clean_mime {
         "audio/webm" | "video/webm" => Some("webm"),
@@ -735,7 +1005,15 @@ fn open_symphonia_source(
             (source, hint)
         }
         AudioSourceSpec::Url { url, mime, headers } => {
-            if url.starts_with("http://") || url.starts_with("https://") {
+            if (url.starts_with("http://") || url.starts_with("https://")) && is_hls_stream(url, mime) {
+                let hls = HlsMediaSource::open(url, headers, Arc::clone(stop))
+                    .map_err(|e| format!("Failed opening HLS stream: {e}"))?;
+                let mut hint = Hint::new();
+                if let Some(ref ext) = hls.first_ext {
+                    hint.with_extension(ext);
+                }
+                (Box::new(hls), hint)
+            } else if url.starts_with("http://") || url.starts_with("https://") {
                 let http = HttpMediaSource::open(url, headers, Arc::clone(stop))
                     .map_err(|e| format!("Failed opening HTTP stream: {e}"))?;
                 let source = single_sample_entry_view(Box::new(http));
@@ -882,7 +1160,7 @@ impl StereoResampler {
         while self.pos < frames as f64 {
             let (l0, r0, l1, r1, frac) = if self.pos < 0.0 {
                 let (n_l, n_r) = get_lr(0);
-                (self.prev_l, self.prev_r, n_l, n_r, (self.pos + 1.0) as f32)
+                (self.prev_l, self.prev_r, n_l, n_r, ((self.pos + 1.0) as f32).clamp(0.0, 1.0))
             } else {
                 let idx = self.pos as usize;
                 let frac = (self.pos - idx as f64) as f32;
@@ -898,12 +1176,10 @@ impl StereoResampler {
             out.push(r0 + (r1 - r0) * frac);
             self.pos += step;
         }
-        if self.pos >= frames as f64 {
-            let (last_l, last_r) = get_lr(frames - 1);
-            self.prev_l = last_l;
-            self.prev_r = last_r;
-            self.pos -= frames as f64;
-        }
+        let (last_l, last_r) = get_lr(frames - 1);
+        self.prev_l = last_l;
+        self.prev_r = last_r;
+        self.pos -= frames as f64;
     }
 }
 
@@ -994,6 +1270,7 @@ struct DeckAudioBuffer {
     highpass: BiquadState,
     playing: bool,
     buffering: bool,
+    underrun_callbacks: u32,
     decoder_eof: bool,
     ended: bool,
     seek_base_sec: f64,
@@ -1015,6 +1292,7 @@ impl DeckAudioBuffer {
             highpass: BiquadState::bypass(),
             playing: false,
             buffering: false,
+            underrun_callbacks: 0,
             decoder_eof: false,
             ended: false,
             seek_base_sec: 0.0,
@@ -1131,7 +1409,11 @@ pub struct NativeAudioService {
 
 impl NativeAudioService {
     pub fn start(app: AppHandle) -> Self {
+        if let Ok(app_dir) = app.path().app_data_dir() {
+            init_native_log(app_dir.join("native_audio.log"));
+        }
         let output_sample_rate = detect_default_output_sample_rate().unwrap_or(48_000);
+        native_log(&format!("NativeAudioService starting at output_sample_rate={output_sample_rate}"));
         let deck0 = spawn_deck_worker(0, output_sample_rate, app.clone());
         let deck1 = spawn_deck_worker(1, output_sample_rate, app.clone());
 
@@ -1144,6 +1426,11 @@ impl NativeAudioService {
             .name("aura-cpal-host".to_string())
             .spawn(move || {
                 let stream_res = start_cpal_output(audio0, audio1, output_sample_rate);
+                if let Err(ref e) = stream_res {
+                    native_log(&format!("start_cpal_output FAILED: {e}"));
+                } else {
+                    native_log("start_cpal_output OK");
+                }
                 let ok = stream_res.is_ok();
                 let _ = ready_tx.send(ok);
                 if let Ok(_stream) = stream_res {
@@ -1155,6 +1442,7 @@ impl NativeAudioService {
             .ok();
 
         let output_ok = ready_rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false);
+        native_log(&format!("NativeAudioService ready has_output={output_ok}"));
 
         // Background ticker pushes smooth time/status updates to the WebView every 150ms when playing.
         let tick0 = Arc::clone(&deck0.audio);
@@ -1210,6 +1498,7 @@ impl NativeAudioService {
             g.ring.clear();
             g.playing = autoplay;
             g.buffering = true;
+            g.underrun_callbacks = 0;
             g.decoder_eof = false;
             g.ended = false;
             g.seek_base_sec = start_sec.max(0.0);
@@ -1247,6 +1536,7 @@ impl NativeAudioService {
             g.ring.clear();
             g.playing = autoplay;
             g.buffering = true;
+            g.underrun_callbacks = 0;
             g.decoder_eof = false;
             g.ended = false;
             g.seek_base_sec = start_sec.max(0.0);
@@ -1306,6 +1596,7 @@ impl NativeAudioService {
             let load_id = g.active_load_id;
             g.ring.clear();
             g.buffering = true;
+            g.underrun_callbacks = 0;
             g.decoder_eof = false;
             g.ended = false;
             g.seek_base_sec = clamped;
@@ -1328,6 +1619,7 @@ impl NativeAudioService {
             g.ring.clear();
             g.playing = false;
             g.buffering = false;
+            g.underrun_callbacks = 0;
             g.decoder_eof = false;
             g.ended = false;
             g.seek_base_sec = 0.0;
@@ -1438,16 +1730,45 @@ fn spawn_deck_worker(deck_idx: usize, output_sample_rate: u32, app: AppHandle) -
                                     if load_id != latest_w.load(Ordering::SeqCst) {
                                         continue;
                                     }
+                                    native_log(&format!(
+                                        "deck {deck_idx} load {load_id} opened: sr={} dur={:?}",
+                                        track.src_sample_rate, track.duration_sec
+                                    ));
                                     if start_sec > 0.25 {
                                         if let Some(time) = Time::try_from_secs_f64(start_sec) {
-                                            let _ = track.format.seek(
-                                                SeekMode::Accurate,
-                                                SeekTo::Time {
-                                                    time,
-                                                    track_id: Some(track.track_id),
-                                                },
-                                            );
-                                            track.decoder.reset();
+                                            let seek_res = track
+                                                .format
+                                                .seek(
+                                                    SeekMode::Accurate,
+                                                    SeekTo::Time {
+                                                        time,
+                                                        track_id: Some(track.track_id),
+                                                    },
+                                                )
+                                                .or_else(|_| {
+                                                    track.format.seek(
+                                                        SeekMode::Coarse,
+                                                        SeekTo::Time {
+                                                            time,
+                                                            track_id: Some(track.track_id),
+                                                        },
+                                                    )
+                                                });
+                                            if let Ok(seeked) = seek_res {
+                                                track.decoder.reset();
+                                                let actual = track
+                                                    .time_base
+                                                    .and_then(|tb| tb.calc_time(seeked.actual_ts))
+                                                    .map(|t| t.as_secs_f64())
+                                                    .unwrap_or(start_sec);
+                                                last_decoded_sec = actual;
+                                                if let Ok(mut g) = audio_w.lock() {
+                                                    if g.active_load_id == load_id {
+                                                        g.seek_base_sec = actual;
+                                                        g.played_frames = 0;
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                     let dur = track.duration_sec.or(duration_hint).unwrap_or(0.0);
@@ -1456,8 +1777,6 @@ fn spawn_deck_worker(deck_idx: usize, output_sample_rate: u32, app: AppHandle) -
                                         if g.active_load_id == load_id {
                                             g.duration_sec = dur;
                                             g.playing = autoplay;
-                                            g.buffering = false;
-                                            g.has_audio_ready = true;
                                         }
                                         g.snapshot(deck_idx)
                                     };
@@ -1465,6 +1784,7 @@ fn spawn_deck_worker(deck_idx: usize, output_sample_rate: u32, app: AppHandle) -
                                     active_track = Some(track);
                                 }
                                 Err(err) => {
+                                    native_log(&format!("deck {deck_idx} load {load_id} open FAILED: {err}"));
                                     if load_id == latest_w.load(Ordering::SeqCst) {
                                         let snap = {
                                             let mut g = audio_w.lock().unwrap();
@@ -1577,32 +1897,73 @@ fn spawn_deck_worker(deck_idx: usize, output_sample_rate: u32, app: AppHandle) -
                                     &mut resampled_scratch,
                                 );
                                 if !resampled_scratch.is_empty() {
-                                    let mut g = audio_w.lock().unwrap();
-                                    if g.active_load_id == active_load_id {
-                                        g.ring.extend(resampled_scratch.iter().copied());
-                                        g.buffering = false;
-                                        g.has_audio_ready = true;
+                                    let emit_ready = {
+                                        let mut g = audio_w.lock().unwrap();
+                                        if g.active_load_id == active_load_id {
+                                            let first = !g.has_audio_ready;
+                                            g.ring.extend(resampled_scratch.iter().copied());
+                                            g.buffering = false;
+                                            g.underrun_callbacks = 0;
+                                            g.has_audio_ready = true;
+                                            if first {
+                                                Some(g.snapshot(deck_idx))
+                                            } else {
+                                                None
+                                            }
+                                        } else {
+                                            None
+                                        }
+                                    };
+                                    if let Some(snap) = emit_ready {
+                                        emit_deck_snapshot(&app, &snap);
                                     }
                                 }
                             }
                         }
                     }
                     Ok(None) => {
-                        let mut g = audio_w.lock().unwrap();
-                        if g.active_load_id == active_load_id {
-                            g.decoder_eof = true;
-                            g.buffering = false;
+                        native_log(&format!(
+                            "deck {deck_idx} load {active_load_id} EOF at {last_decoded_sec:.2}s"
+                        ));
+                        let snap = {
+                            let mut g = audio_w.lock().unwrap();
+                            if g.active_load_id == active_load_id {
+                                g.decoder_eof = true;
+                                g.buffering = false;
+                                g.has_audio_ready = true;
+                                Some(g.snapshot(deck_idx))
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(s) = snap {
+                            emit_deck_snapshot(&app, &s);
                         }
                         active_track = None;
                     }
                     Err(SymphoniaError::ResetRequired) => {
                         track.decoder.reset();
                     }
-                    Err(SymphoniaError::IoError(ref e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
-                        let mut g = audio_w.lock().unwrap();
-                        if g.active_load_id == active_load_id {
-                            g.decoder_eof = true;
-                            g.buffering = false;
+                    Err(SymphoniaError::IoError(ref e))
+                        if e.kind() == io::ErrorKind::UnexpectedEof
+                            && track.duration_sec.is_none_or(|d| last_decoded_sec + 3.0 >= d) =>
+                    {
+                        native_log(&format!(
+                            "deck {deck_idx} load {active_load_id} natural UnexpectedEof at {last_decoded_sec:.2}s"
+                        ));
+                        let snap = {
+                            let mut g = audio_w.lock().unwrap();
+                            if g.active_load_id == active_load_id {
+                                g.decoder_eof = true;
+                                g.buffering = false;
+                                g.has_audio_ready = true;
+                                Some(g.snapshot(deck_idx))
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(s) = snap {
+                            emit_deck_snapshot(&app, &s);
                         }
                         active_track = None;
                     }
@@ -1611,24 +1972,59 @@ fn spawn_deck_worker(deck_idx: usize, output_sample_rate: u32, app: AppHandle) -
                             active_track = None;
                             continue;
                         }
-                        if reopen_retries < 2 {
+                        native_log(&format!(
+                            "deck {deck_idx} load {active_load_id} packet error at {last_decoded_sec:.2}s (retry={reopen_retries}): {e}"
+                        ));
+                        if reopen_retries < 4 {
                             if let Some(ref spec) = active_spec {
                                 reopen_retries += 1;
                                 std::thread::sleep(Duration::from_millis(250 * u64::from(reopen_retries)));
-                                let stop_flag = cancel_w.lock().map(|g| Arc::clone(&*g)).unwrap_or_else(|_| Arc::new(AtomicBool::new(false)));
+                                let stop_flag = cancel_w
+                                    .lock()
+                                    .map(|g| Arc::clone(&*g))
+                                    .unwrap_or_else(|_| Arc::new(AtomicBool::new(false)));
                                 if let Ok(mut reopened) = open_symphonia_source(spec, &stop_flag) {
                                     if last_decoded_sec > 0.25 {
                                         if let Some(time) = Time::try_from_secs_f64(last_decoded_sec) {
-                                            let _ = reopened.format.seek(
-                                                SeekMode::Accurate,
-                                                SeekTo::Time {
-                                                    time,
-                                                    track_id: Some(reopened.track_id),
-                                                },
-                                            );
+                                            let seek_res = reopened
+                                                .format
+                                                .seek(
+                                                    SeekMode::Accurate,
+                                                    SeekTo::Time {
+                                                        time,
+                                                        track_id: Some(reopened.track_id),
+                                                    },
+                                                )
+                                                .or_else(|_| {
+                                                    reopened.format.seek(
+                                                        SeekMode::Coarse,
+                                                        SeekTo::Time {
+                                                            time,
+                                                            track_id: Some(reopened.track_id),
+                                                        },
+                                                    )
+                                                });
+                                            if seek_res.is_err() {
+                                                // Non-seekable stream: skip packets forward to `last_decoded_sec`.
+                                                while let Ok(Some(pkt)) = reopened.format.next_packet() {
+                                                    if pkt.track_id != reopened.track_id {
+                                                        continue;
+                                                    }
+                                                    if let Some(tb) = reopened.time_base {
+                                                        if let Some(t) = tb.calc_time(pkt.pts) {
+                                                            if t.as_secs_f64() >= last_decoded_sec {
+                                                                break;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                             reopened.decoder.reset();
                                         }
                                     }
+                                    native_log(&format!(
+                                        "deck {deck_idx} load {active_load_id} reopened at {last_decoded_sec:.2}s"
+                                    ));
                                     active_track = Some(reopened);
                                     continue;
                                 }
@@ -1643,6 +2039,9 @@ fn spawn_deck_worker(deck_idx: usize, output_sample_rate: u32, app: AppHandle) -
                             }
                             g.snapshot(deck_idx)
                         };
+                        native_log(&format!(
+                            "deck {deck_idx} load {active_load_id} fatal error: {e}"
+                        ));
                         emit_deck_snapshot(&app, &snap);
                         active_track = None;
                     }
@@ -1692,12 +2091,17 @@ fn render_mixed_stereo(
                     g.ended = true;
                     g.playing = false;
                     g.buffering = false;
+                    g.underrun_callbacks = 0;
                 } else {
-                    g.buffering = true;
+                    g.underrun_callbacks = g.underrun_callbacks.saturating_add(1);
+                    if g.underrun_callbacks >= 8 {
+                        g.buffering = true;
+                    }
                 }
                 break;
             };
             g.buffering = false;
+            g.underrun_callbacks = 0;
             played += 1;
             let (l, r) = g.highpass.process(raw_l, raw_r);
             let (l, r) = g.lowpass.process(l, r);
@@ -1939,13 +2343,72 @@ mod tests {
     }
 
     #[test]
-    fn stereo_resampler_preserves_frame_count_and_handles_rate_conversion() {
+    fn decodes_and_resamples_full_youtube_itag140_to_48khz() {
+        let fixture = PathBuf::from("/Users/spandandhage/.gemini/antigravity/brain/2d9f671c-7f81-4ea8-81c1-a0c3e9793a01/scratch/ashke_140.m4a");
+        if !fixture.exists() {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let spec = AudioSourceSpec::Url {
+            url: fixture.to_string_lossy().into_owned(),
+            mime: "audio/mp4".to_string(),
+            headers: HashMap::new(),
+        };
+        let mut track = open_symphonia_source(&spec, &stop).expect("open ashke_140.m4a");
+        let mut resampler = StereoResampler::new();
+        let mut interleaved = Vec::new();
+        let mut resampled = Vec::new();
+        let mut out_frames_48k = 0usize;
+        loop {
+            match track.format.next_packet() {
+                Ok(Some(pkt)) => {
+                    if pkt.track_id != track.track_id {
+                        continue;
+                    }
+                    let decoded = track.decoder.decode_ref(&pkt.as_packet_ref()).expect("decode frame");
+                    let frames = decoded.frames();
+                    if frames > 0 {
+                        let spec = decoded.spec();
+                        let sr = spec.rate();
+                        let ch = spec.channels().count();
+                        interleaved.clear();
+                        decoded.copy_to_vec_interleaved(&mut interleaved);
+                        resampler.push_interleaved(&interleaved[..frames * ch], ch, sr, 48_000, &mut resampled);
+                        out_frames_48k += resampled.len() / 2;
+                    }
+                }
+                Ok(None) => break,
+                Err(SymphoniaError::IoError(ref e)) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+                Err(e) => panic!("unexpected decode error: {e}"),
+            }
+        }
+        let resampled_secs = out_frames_48k as f64 / 48_000.0;
+        assert!(
+            resampled_secs > 215.0 && resampled_secs < 220.0,
+            "expected ~217s of 48kHz audio, got {resampled_secs:.2}s ({out_frames_48k} frames)"
+        );
+    }
+
+    #[test]
+    fn stereo_resampler_preserves_frame_count_across_multiple_packets() {
         let mut r = StereoResampler::new();
         let mut out = Vec::new();
-        let input: Vec<f32> = (0..1024).flat_map(|i| [i as f32 * 0.001, -(i as f32 * 0.001)]).collect();
-        r.push_interleaved(&input, 2, 44_100, 48_000, &mut out);
-        let out_frames = out.len() / 2;
-        // 1024 * 48000 / 44100 ≈ 1114
-        assert!(out_frames >= 1110 && out_frames <= 1116, "got {out_frames} frames");
+        let pkt: Vec<f32> = (0..1024).flat_map(|i| [i as f32 * 0.001, -(i as f32 * 0.001)]).collect();
+        let mut total_up = 0usize;
+        for _ in 0..100 {
+            r.push_interleaved(&pkt, 2, 44_100, 48_000, &mut out);
+            total_up += out.len() / 2;
+        }
+        // 100 * 1024 * 48000 / 44100 ≈ 111455
+        assert!(total_up >= 111_400 && total_up <= 111_500, "got {total_up} upsampled frames");
+
+        r.reset();
+        let mut total_down = 0usize;
+        for _ in 0..100 {
+            r.push_interleaved(&pkt, 2, 48_000, 44_100, &mut out);
+            total_down += out.len() / 2;
+        }
+        // 100 * 1024 * 44100 / 48000 = 94080
+        assert!(total_down >= 94_050 && total_down <= 94_110, "got {total_down} downsampled frames");
     }
 }

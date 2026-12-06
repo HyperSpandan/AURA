@@ -2,7 +2,7 @@ import type { DetectedExtension } from '@aura/shared/bridge';
 import { create } from 'zustand';
 import type { Track } from '@/data/music/types';
 import { extensionQueryKey } from '@/extension/useExtension';
-import { hasNativeDesktopAudio } from '@/extension/tauriBridge';
+import { ensureNativeDesktopAudio } from '@/extension/tauriBridge';
 import { DesktopAudioElement } from '@/playback/nativeAudio';
 import { artworkAtPixels } from '@/lib/artwork';
 import { queryClient } from '@/lib/queryClient';
@@ -150,7 +150,7 @@ function getDecks(): Promise<Deck[]> {
     // Shaka, YouTube.js and googlevideo are the heavy part of the app; they
     // load on the first play, not with the page (prompt §3).
     const { YouTubeEngine } = await import('@/playback/youtube/engine');
-    const useNative = hasNativeDesktopAudio();
+    const useNative = await ensureNativeDesktopAudio();
     decks = [0, 1].map((n) => {
       let audio: HTMLAudioElement;
       if (useNative) {

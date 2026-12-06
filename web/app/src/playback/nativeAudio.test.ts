@@ -109,6 +109,66 @@ describe('DesktopAudioElement', () => {
     expect(el.ended).toBe(true);
     expect(el.paused).toBe(true);
     expect(events).toContain('ended');
-    vi.restoreAllMocks();
+  });
+
+  it('dispatches pause and error events when a mid-stream native error arrives', () => {
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal(
+      'Audio',
+      class FakeAudio extends EventTarget {
+        preload = '';
+        crossOrigin: string | null = null;
+        src = '';
+        paused = true;
+        ended = false;
+        readyState = 0;
+        currentTime = 0;
+        duration = 0;
+        volume = 1;
+        playbackRate = 1;
+        load() {}
+        play() { return Promise.resolve(); }
+        pause() {}
+      },
+    );
+    const el = new DesktopAudioElement(0);
+    const events: string[] = [];
+    el.addEventListener('pause', () => events.push('pause'));
+    el.addEventListener('error', () => events.push('error'));
+    (el as unknown as { mode: 'native' | 'html'; activeLoadId: number }).mode = 'native';
+    (el as unknown as { mode: 'native' | 'html'; activeLoadId: number }).activeLoadId = 9;
+
+    const dispatchSnap = (snap: Record<string, unknown>) => {
+      window.dispatchEvent(new CustomEvent('aura-desktop-event', { detail: { event: 'audio.state', data: snap } }));
+    };
+
+    dispatchSnap({
+      deck: 0,
+      loadId: 9,
+      status: 'playing',
+      currentTime: 69.0,
+      duration: 217.6,
+      rmsDb: -12,
+      paused: false,
+      ended: false,
+      readyState: 4,
+      error: null,
+    });
+    dispatchSnap({
+      deck: 0,
+      loadId: 9,
+      status: 'error',
+      currentTime: 69.0,
+      duration: 217.6,
+      rmsDb: -80,
+      paused: true,
+      ended: false,
+      readyState: 4,
+      error: 'Audio stream error: connection reset',
+    });
+
+    expect(events).toContain('pause');
+    expect(events).toContain('error');
+    expect(el.error?.message).toContain('connection reset');
   });
 });
