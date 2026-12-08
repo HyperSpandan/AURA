@@ -47,10 +47,24 @@ impl MediaControlsService {
     pub fn init(app: AppHandle) -> Self {
         let app_init = app.clone();
         let _ = app.run_on_main_thread(move || {
+            #[cfg(target_os = "windows")]
+            let hwnd = app_init
+                .get_webview_window("main")
+                .and_then(|win| win.hwnd().ok())
+                .map(|h| h.0 as *mut std::ffi::c_void);
+            #[cfg(not(target_os = "windows"))]
+            let hwnd = None;
+
+            #[cfg(target_os = "windows")]
+            if hwnd.is_none() {
+                crate::native_audio::native_log("souvlaki skipped: main window HWND unavailable");
+                return;
+            }
+
             let config = PlatformConfig {
                 dbus_name: "com.aura.desktop",
                 display_name: "AURA",
-                hwnd: None,
+                hwnd,
             };
             match MediaControls::new(config) {
                 Ok(mut controls) => {
