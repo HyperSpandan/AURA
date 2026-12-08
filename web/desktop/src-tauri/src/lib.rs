@@ -802,6 +802,7 @@ pub fn run() {
             network_monitor::spawn_network_monitor(app.handle().clone());
             desktop_shell::restore_window_state(app.handle());
             desktop_shell::apply_window_vibrancy(app.handle());
+            desktop_shell::spawn_memory_trimmer();
             #[cfg(target_os = "windows")]
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_decorations(false);

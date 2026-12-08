@@ -134,6 +134,38 @@ pub fn apply_window_vibrancy(app: &AppHandle) {
     }
 }
 
+/// Trims the Windows process working set (`SetProcessWorkingSetSize(-1, -1)`).
+#[cfg(target_os = "windows")]
+pub fn trim_working_set() {
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn SetProcessWorkingSetSize(
+            h_process: *mut std::ffi::c_void,
+            dw_minimum_working_set_size: usize,
+            dw_maximum_working_set_size: usize,
+        ) -> i32;
+    }
+    unsafe {
+        let proc = GetCurrentProcess();
+        let _ = SetProcessWorkingSetSize(proc, usize::MAX, usize::MAX);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn trim_working_set() {}
+
+/// Periodically trims idle working-set memory every 45s on Windows.
+pub fn spawn_memory_trimmer() {
+    #[cfg(target_os = "windows")]
+    tauri::async_runtime::spawn(async {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(45));
+        loop {
+            interval.tick().await;
+            trim_working_set();
+        }
+    });
+}
+
 pub fn handle_window_event(app: &AppHandle, label: &str, event: &WindowEvent) {
     if label != "main" {
         return;
@@ -180,6 +212,7 @@ pub fn handle_window_event(app: &AppHandle, label: &str, event: &WindowEvent) {
                 api.prevent_close();
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.hide();
+                    trim_working_set();
                 }
             }
         }
