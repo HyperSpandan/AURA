@@ -43,7 +43,7 @@ export interface LoadedTrack {
   durationSec: number;
   /** Largest first. */
   thumbnails: { url: string; width: number; height: number }[];
-  client: PlayerClientName | 'ADDON' | 'JIOSAAVN';
+  client: PlayerClientName | 'ADDON' | 'JIOSAAVN' | 'LOCAL';
   /** The audio format actually selected, e.g. "251 opus 140kbps". */
   format: string;
   loudnessDb: number | null;
@@ -303,6 +303,41 @@ export class YouTubeEngine {
     const started = performance.now();
     trackLog.i(`loading at ${startSec.toFixed(1)}s`, videoId);
     try {
+      // -1. Check local music library files on desktop
+      if (videoId.startsWith('local-') && hasNativeDesktopAudio()) {
+        const native = asDesktopAudio(this.audio);
+        if (native) {
+          const { listLocalLibrary } = await import('@/playback/desktopAudioApi');
+          const { tracks } = await listLocalLibrary();
+          const local = tracks.find((t) => t.id === videoId);
+          if (local) {
+            await this.player?.unload().catch(() => {});
+            this.adapter?.dispose();
+            this.adapter = null;
+            this.direct = null;
+            this.current = null;
+            await native.loadNativeUrl(
+              local.path,
+              '',
+              startSec,
+              autoplay,
+              local.durationSec || undefined,
+            );
+            this.checkCurrent(generation);
+            return {
+              videoId,
+              title: local.title,
+              author: local.artist,
+              durationSec: Math.round(local.durationSec || native.duration || 0),
+              thumbnails: [],
+              client: 'LOCAL',
+              format: `${local.codec} ${local.bitrate}kbps local`,
+              loudnessDb: null,
+            };
+          }
+        }
+      }
+
       // 0. Check offline storage for downloaded tracks
       try {
         const offline = await getOfflineTrack(videoId);
@@ -477,6 +512,8 @@ export class YouTubeEngine {
                 startSec,
                 autoplay,
                 directRust.durationSec || undefined,
+                {},
+                directRust.loudnessDb ?? null,
               ),
             );
             this.checkCurrent(generation);

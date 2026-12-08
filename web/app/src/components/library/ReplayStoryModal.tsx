@@ -18,7 +18,10 @@ const PAGE_DURATION_MS = 6000;
 export function ReplayStoryModal({
   summary,
   userName,
-  memberSince = '11/26',
+  memberSince = (() => {
+    const d = new Date();
+    return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getFullYear()).slice(-2)}`;
+  })(),
   initialSlide = 0,
   onClose,
 }: ReplayStoryModalProps) {

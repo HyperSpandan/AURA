@@ -13,6 +13,7 @@ import { enabledSources } from '@/lyrics/settings';
 import { sourceById, type LyricsSourceId } from '@/lyrics/sources';
 import { useLyrics, useLyricsUi } from '@/lyrics/useLyrics';
 import { getAudio, usePlayer } from '@/state/player';
+import { useAppearance } from '@/state/appearance';
 import { useControlling, seekRemote } from '@/connect/connect';
 import { useShownNowPlaying } from '@/connect/shown';
 import { positionAt } from '@/connect/session';
@@ -172,30 +173,49 @@ function LyricsView({ ttml, full }: { ttml: string; full: boolean }) {
 
     if (remote) {
       let frame = 0;
+      let lastDrawn = 0;
       const tick = () => {
-        if (!element.current) return;
-        const ms = positionAt(remote, Date.now());
-        element.current.currentTime = ms;
+        if (document.hidden || !element.current) return;
+        const now = performance.now();
+        const minMs = useAppearance.getState().performanceMode ? 66 : 0;
+        if (now - lastDrawn >= minMs) {
+          lastDrawn = now;
+          const ms = positionAt(remote, Date.now());
+          element.current.currentTime = ms;
+        }
         if (remote.state?.playing) {
           frame = requestAnimationFrame(tick);
         }
       };
+      const onVisibility = () => {
+        cancelAnimationFrame(frame);
+        if (!document.hidden) tick();
+      };
+      document.addEventListener('visibilitychange', onVisibility);
       tick();
-      return () => cancelAnimationFrame(frame);
+      return () => {
+        cancelAnimationFrame(frame);
+        document.removeEventListener('visibilitychange', onVisibility);
+      };
     } else {
       const audio = getAudio();
       if (!audio) return;
       const clock = new LyricClock(audio.currentTime * 1000);
       let discontinuity = 0;
       let frame = 0;
+      let lastDrawn = 0;
       const desktop = isTauriDesktop();
       const readMs = () => Math.trunc(audio.currentTime * 1000);
       const tick = () => {
-        if (audio.paused) return;
+        if (audio.paused || document.hidden) return;
         const now = performance.now();
-        const rawMs = readMs();
-        // On Tauri WKWebView, feed audio.currentTime directly so am-lyrics stays 1:1 with playback.
-        el.currentTime = desktop ? rawMs : clock.frame(now, rawMs, now, discontinuity);
+        const minMs = useAppearance.getState().performanceMode ? 66 : 0;
+        if (now - lastDrawn >= minMs) {
+          lastDrawn = now;
+          const rawMs = readMs();
+          // On Tauri WKWebView, feed audio.currentTime directly so am-lyrics stays 1:1 with playback.
+          el.currentTime = desktop ? rawMs : clock.frame(now, rawMs, now, discontinuity);
+        }
         frame = requestAnimationFrame(tick);
       };
       const hold = () => {
@@ -206,11 +226,12 @@ function LyricsView({ ttml, full }: { ttml: string; full: boolean }) {
       };
       const resume = () => {
         cancelAnimationFrame(frame);
-        if (audio.paused) {
+        if (audio.paused || document.hidden) {
           hold();
           return;
         }
         clock.restart();
+        lastDrawn = 0;
         frame = requestAnimationFrame(tick);
       };
       const onSeeking = () => {
@@ -218,6 +239,7 @@ function LyricsView({ ttml, full }: { ttml: string; full: boolean }) {
         if (audio.paused) hold();
         else if (desktop) el.currentTime = readMs();
       };
+      document.addEventListener('visibilitychange', resume);
       audio.addEventListener('seeking', onSeeking);
       audio.addEventListener('seeked', onSeeking);
       audio.addEventListener('waiting', hold);
@@ -228,6 +250,7 @@ function LyricsView({ ttml, full }: { ttml: string; full: boolean }) {
       else resume();
       return () => {
         cancelAnimationFrame(frame);
+        document.removeEventListener('visibilitychange', resume);
         audio.removeEventListener('seeking', onSeeking);
         audio.removeEventListener('seeked', onSeeking);
         audio.removeEventListener('waiting', hold);

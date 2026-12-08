@@ -151,7 +151,7 @@ function release(key: string) {
 export function useLiquidGlass<T extends HTMLElement>(bezel = 22, depth = 22): (node: T | null) => void {
   // A callback ref, so an element that comes and goes (the mini player) gets its lens each time.
   const [node, setNode] = useState<T | null>(null);
-  const enabled = useAppearance((s) => s.liquidGlass);
+  const enabled = useAppearance((s) => s.liquidGlass && !s.performanceMode);
   useEffect(() => {
     if (!node || !enabled || !liquidGlassSupported()) return;
     let held: string | null = null;

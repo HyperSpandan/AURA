@@ -25,6 +25,12 @@ export function AppearanceSettings() {
   return (
     <>
       <section className={settingsUi.group} aria-label="Appearance">
+        <Toggle
+          label="Performance mode"
+          detail="Caps background visuals to 15 Hz, simplifies heavy blur and glass, and throttles UI tickers."
+          checked={a.performanceMode}
+          onChange={(performanceMode) => a.update({ performanceMode })}
+        />
         <Segmented title="Theme" value={a.mode} options={[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} onChange={(mode) => a.update({ mode })} />
         <Toggle label="Pure black" detail="True black surfaces in dark mode." checked={a.pureBlack} onChange={(pureBlack) => a.update({ pureBlack })} />
         <Toggle

@@ -52,6 +52,7 @@ export default function AlbumPage() {
           <PlaylistMenu
             id={data.id}
             title={data.title}
+            kind="album"
             tracks={normalizedTracks}
             thumbnail={data.thumbnail}
           />

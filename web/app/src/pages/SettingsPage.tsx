@@ -19,6 +19,7 @@ import { CROSSFADE_CHOICES, usePlayer } from '@/state/player';
 import { useDownloads } from '@/data/download/useDownloads';
 import { useUi } from '@/state/ui';
 import { AppleMusicIntegration, AppleMusicToggles, CanvasToggle, LyricSourcesAccess, SpotifyIntegration, Toggle } from './IntegrationSettings';
+import { DesktopAudioControls, DesktopLocalLibraryAndDiagnostics, LastFmIntegrationRow } from './DesktopAudioSettings';
 import { AppearanceSettings } from './AppearanceSettings';
 import { settingsUi } from './settingsStyles';
 
@@ -318,6 +319,7 @@ export default function SettingsPage() {
                 onChange={setLossless}
               />
               <LinkRow to="/settings/addons" icon={<Glyph Icon={AudioLines} color="#e5483a" />} title="Audio sources & priority" value={sourcesText} />
+              <DesktopAudioControls />
             </section>
             <p className={settingsUi.footer}>Lossless FLAC from add-ons and 320 kbps from JioSaavn, in the order you choose. YouTube Music is the fallback.</p>
           </Section>
@@ -386,6 +388,7 @@ export default function SettingsPage() {
                 {present ? <SpotifyIntegration /> : <span className={settingsUi.value}>{isTauriDesktop() ? 'Unavailable' : 'Needs the extension'}</span>}
               </div>
               <LinkRow to="/settings/discord" icon={<Glyph Icon={SiDiscord} color="#5865f2" />} title="Discord" value={discordText} />
+              <LastFmIntegrationRow />
               {!isTauriDesktop() && (
                 <LinkRow
                   to="/extension"
@@ -472,6 +475,7 @@ export default function SettingsPage() {
 
           <Section id="about" title="About">
             {isTauriDesktop() && <DesktopUpdateRows />}
+            {isTauriDesktop() && <div className="mt-3"><DesktopLocalLibraryAndDiagnostics /></div>}
             <section className={`${settingsUi.group} ${isTauriDesktop() ? 'mt-3' : ''}`}>
               <ExternalRow href={links.github} icon={<Glyph Icon={Star} color="#eab308" />} title="Star on GitHub" value="Helps others find AURA" />
               <LinkRow to="/debug" icon={<Glyph Icon={Bug} color="#636366" />} title="Diagnostics" value="Logs & playback state" />

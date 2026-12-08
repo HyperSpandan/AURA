@@ -92,6 +92,11 @@ export function SpotifyIntegration() {
       <button className={settingsUi.inlineButton} onClick={action.run} disabled={connect.isPending || retry.isPending}>
         {action.label}
       </button>
+      {browserSignedIn && connected && !signedIn && (
+        <button className={settingsUi.inlineButton} onClick={openSpotifySignIn} disabled={connect.isPending || retry.isPending}>
+          Sign In
+        </button>
+      )}
     </span>
   );
 }
@@ -102,7 +107,7 @@ function spotifyText(auth: SpotifyAuthStatus): string {
   const { browserSignedIn, connected, signedIn, user } = auth.auth;
   if (!browserSignedIn) return 'Not signed in in this browser';
   if (!connected) return 'Disconnected';
-  return signedIn ? `Signed in as ${user?.name ?? 'your account'}` : 'Couldn’t read your account';
+  return signedIn ? (user?.name ? `Signed in as ${user.name}` : 'Signed in') : 'Couldn’t read your account';
 }
 
 export function DiscordIntegration() {

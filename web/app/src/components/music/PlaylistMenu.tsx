@@ -1,9 +1,12 @@
 import {
   ArrowUpDown,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Image as ImageIcon,
   ListEnd,
+  ListPlus,
   ListStart,
   Loader2,
   MoreHorizontal,
@@ -15,9 +18,10 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useCallback, useState } from 'react';
-import { Menu, MenuItem, type MenuPlacement, MenuSeparator } from '@/components/Menu';
+import { Menu, MenuHeader, MenuItem, type MenuPlacement, MenuSeparator } from '@/components/Menu';
+import { CreatePlaylistModal } from '@/components/music/CreatePlaylistModal';
 import { useDownloads } from '@/data/download/useDownloads';
-import { useSetListSaved, useSignedIn } from '@/data/music/queries';
+import { useAddToPlaylist, useLibraryPlaylists, useSetListSaved, useSignedIn } from '@/data/music/queries';
 import type { Track } from '@/data/music/types';
 import { usePinnedStore } from '@/data/pinned/pinnedStore';
 import { usePlayer } from '@/state/player';
@@ -26,6 +30,7 @@ import { shuffleList } from './play';
 export interface PlaylistMenuProps {
   id: string;
   title: string;
+  kind?: 'album' | 'playlist';
   tracks: Track[];
   thumbnail?: string | null;
   library?: { playlistId: string; saved: boolean } | null;
@@ -38,6 +43,7 @@ export interface PlaylistMenuProps {
 export function PlaylistMenu({
   id,
   title,
+  kind = 'playlist',
   tracks,
   thumbnail,
   library,
@@ -48,9 +54,13 @@ export function PlaylistMenu({
 }: PlaylistMenuProps) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [copied, setCopied] = useState(false);
+  const [pickingPlaylist, setPickingPlaylist] = useState(false);
+  const [creatingPlaylist, setCreatingPlaylist] = useState(false);
 
   const signedIn = useSignedIn();
   const setSaved = useSetListSaved();
+  const playlists = useLibraryPlaylists();
+  const addToPlaylist = useAddToPlaylist();
   const playNext = usePlayer((s) => s.playNext);
   const addToQueue = usePlayer((s) => s.addToQueue);
 
@@ -82,7 +92,21 @@ export function PlaylistMenu({
   const downloadedCount = tracks.filter((t) => t.videoId && downloadedIds.has(t.videoId)).length;
   const isAllDownloaded = tracks.length > 0 && downloadedCount === tracks.length;
 
-  const close = useCallback(() => setAnchor(null), []);
+  const close = useCallback(() => {
+    setAnchor(null);
+    setPickingPlaylist(false);
+  }, []);
+
+  const saveTracksToPlaylist = async (playlistId: string) => {
+    const videoIds = tracks.map((t) => t.videoId).filter(Boolean);
+    close();
+    for (const videoId of videoIds) {
+      await addToPlaylist.mutateAsync({ playlistId, videoId }).catch(() => {});
+    }
+    useDownloads.setState({
+      notice: { text: `Added ${videoIds.length} song(s) from "${title}" to playlist.`, at: Date.now() },
+    });
+  };
 
   const handleShare = async () => {
     const url = window.location.href;
@@ -164,8 +188,38 @@ export function PlaylistMenu({
 
       {anchor && (
         <Menu anchor={anchor} placement={placement} onClose={close} label={title}>
-          {tracks.length > 0 && (
+          {pickingPlaylist ? (
             <>
+              <MenuItem icon={<ChevronLeft size={14} />} onSelect={() => setPickingPlaylist(false)}>
+                Back
+              </MenuItem>
+              <MenuSeparator />
+              <MenuHeader>Save {kind === 'album' ? 'Album' : 'Playlist'} to</MenuHeader>
+              <MenuItem
+                icon={<Plus size={14} />}
+                onSelect={() => {
+                  close();
+                  setCreatingPlaylist(true);
+                }}
+              >
+                New Playlist…
+              </MenuItem>
+              {(playlists.data ?? [])
+                .filter((p) => p.id !== id)
+                .map((p) => (
+                  <MenuItem
+                    key={p.id}
+                    icon={<ListPlus size={14} />}
+                    onSelect={() => void saveTracksToPlaylist(p.id)}
+                  >
+                    {p.title}
+                  </MenuItem>
+                ))}
+            </>
+          ) : (
+            <>
+              {tracks.length > 0 && (
+                <>
               <MenuItem
                 icon={<ListStart size={15} />}
                 onSelect={() => {
@@ -245,7 +299,7 @@ export function PlaylistMenu({
                 <MenuItem icon={<Download size={15} />} onSelect={handleToggleDownload}>
                   {downloadedCount > 0
                     ? `Download remaining (${tracks.length - downloadedCount} songs)`
-                    : `Download playlist (${tracks.length} songs)`}
+                    : `Download ${kind} (${tracks.length} songs)`}
                 </MenuItem>
               )}
 
@@ -260,6 +314,19 @@ export function PlaylistMenu({
               )}
               <MenuSeparator />
             </>
+          )}
+
+          {/* Save to Playlist */}
+          {signedIn && tracks.length > 0 && (
+            <MenuItem
+              icon={<ListPlus size={15} />}
+              onSelect={() => setPickingPlaylist(true)}
+            >
+              <span className="flex w-full items-center justify-between gap-2">
+                <span>Save to Playlist</span>
+                <ChevronRight size={14} className="text-tertiary" />
+              </span>
+            </MenuItem>
           )}
 
           {/* Library Saving */}
@@ -291,7 +358,7 @@ export function PlaylistMenu({
 
           {/* Share */}
           <MenuItem icon={<Share2 size={15} />} onSelect={handleShare}>
-            {copied ? 'Link Copied!' : 'Share Playlist'}
+            {copied ? 'Link Copied!' : kind === 'album' ? 'Share Album' : 'Share Playlist'}
           </MenuItem>
 
           {/* Download Artwork */}
@@ -300,8 +367,18 @@ export function PlaylistMenu({
               Download Artwork
             </MenuItem>
           )}
+            </>
+          )}
         </Menu>
       )}
+      <CreatePlaylistModal
+        open={creatingPlaylist}
+        onClose={() => setCreatingPlaylist(false)}
+        onCreated={(newPlaylistId) => {
+          setCreatingPlaylist(false);
+          if (newPlaylistId) void saveTracksToPlaylist(newPlaylistId);
+        }}
+      />
     </>
   );
 }

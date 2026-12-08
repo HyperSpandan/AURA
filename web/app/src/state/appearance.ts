@@ -16,10 +16,13 @@ export interface Appearance {
   motion: boolean;
   /** The floating pills bend what's behind them (Chromium only; frosted elsewhere). */
   liquidGlass: boolean;
+  /** Caps ambient visuals to 15 Hz, simplifies blur/glass, and throttles UI tickers. */
+  performanceMode: boolean;
 }
 export const DEFAULT_APPEARANCE: Appearance = {
   mode: 'system', accent: '#e53935', pureBlack: true, artworkColors: true,
   playerBackground: 'mesh', playerStyle: 'classic', motion: true, liquidGlass: true,
+  performanceMode: false,
 };
 export function appearanceOf(value: unknown): Appearance {
   const v = (value && typeof value === 'object' ? value : {}) as Partial<Appearance>;
@@ -32,6 +35,7 @@ export function appearanceOf(value: unknown): Appearance {
     playerStyle: PLAYER_STYLES.includes(v.playerStyle!) ? v.playerStyle! : 'classic',
     motion: typeof v.motion === 'boolean' ? v.motion : true,
     liquidGlass: typeof v.liquidGlass === 'boolean' ? v.liquidGlass : true,
+    performanceMode: typeof v.performanceMode === 'boolean' ? v.performanceMode : false,
   };
 }
 const KEY = 'aura:appearance';

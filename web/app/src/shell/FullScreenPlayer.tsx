@@ -437,7 +437,7 @@ function FullScreenPlayerContent({ closing = false, onClosed }: { closing?: bool
               </>
             )}
             {/* Apple's motion artwork, over the cover once it's playing. */}
-            {motion && appearance.motion && (
+            {motion && appearance.motion && !appearance.performanceMode && (
               <MotionArtwork
                 key={motion.url}
                 motion={motion}

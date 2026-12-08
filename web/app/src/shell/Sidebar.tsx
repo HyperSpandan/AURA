@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, Library as LibraryIcon, ListMusic, PanelLeftClose, PanelLeftOpen, Plus, Settings } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { SiSpotify } from 'react-icons/si';
 import { PrefetchLink, PrefetchNavLink } from '@/components/PrefetchLink';
@@ -23,6 +23,7 @@ import { useSpotifyPlaylists } from '@/data/spotify/queries';
 import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
 import { isMacDesktop, isTauriDesktop } from '@/extension/tauriBridge';
 import { useUi } from '@/state/ui';
+import { useAppearance } from '@/state/appearance';
 import { AccountButton } from './AccountButton';
 
 interface NavItem {
@@ -37,13 +38,15 @@ const PRIMARY: NavItem[] = [
   {
     to: '/library',
     label: 'Library',
-    Icon: ({ size = 24 }: NavIconProps) => <LibraryIcon size={size - 4} strokeWidth={2} />,
+    Icon: ({ size = 24, className, ...props }: NavIconProps) => (
+      <LibraryIcon size={size - 4} strokeWidth={2} className={className} {...props} />
+    ),
   },
 ];
 
 // A sidebar row; NavLink sets aria-current on the page's own row.
 const item =
-  'ot-nav-item relative group flex h-9 items-center gap-2.5 mb-0.5 px-2.5 py-1 rounded-nav type-body-reduced text-primary transition-colors duration-150 hover:bg-white/[0.08] aria-[current=page]:bg-white/[0.14] aria-[current=page]:shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]';
+  'ot-nav-item relative group flex h-9 items-center gap-2.5 mb-0.5 px-2.5 py-1 rounded-nav type-body-reduced text-primary transition-colors duration-150 hover:bg-(--tracklistHoverColor) aria-[current=page]:bg-(--navSidebarSelectedState) aria-[current=page]:shadow-[inset_0_1px_0_var(--systemQuaternary)]';
 // Apple's glyphs, drawn at 24px (their 24-unit box), which the user preferred to Apple's own 28px.
 const icon = 'inline-grid size-6 flex-none place-items-center text-primary group-aria-[current=page]:text-key';
 const navLabel = 'ot-side-label min-w-0 truncate';
@@ -229,10 +232,37 @@ export function Sidebar() {
   const folded = useUi((s) => s.sidebarCollapsed);
   const toggleSidebar = useUi((s) => s.toggleSidebar);
   const close = () => setDrawerOpen(false);
+  const didMount = useRef(false);
   // The page and the player pill take their left edge from --web-navigation-width (tokens.css).
-  useEffect(() => {
+  // Update dataset.sidebar synchronously before paint and FLIP-translate the page content on the GPU
+  // so it glides smoothly in sync with the sidebar without per-frame layout reflows.
+  useLayoutEffect(() => {
     if (folded) document.documentElement.dataset.sidebar = 'collapsed';
     else delete document.documentElement.dataset.sidebar;
+
+    if (!didMount.current) {
+      didMount.current = true;
+      return;
+    }
+    if (window.innerWidth < 484 || !useAppearance.getState().motion) return;
+    const pageInner = document.querySelector<HTMLElement>('#scrollable-page > div');
+    if (!pageInner) return;
+    const dx = folded ? 188 : -188;
+    pageInner.style.transition = 'none';
+    pageInner.style.translate = `${dx}px 0`;
+    pageInner.getBoundingClientRect();
+    const frame = requestAnimationFrame(() => {
+      pageInner.style.transition = 'translate 420ms cubic-bezier(0.22, 1, 0.36, 1)';
+      pageInner.style.translate = '0px 0';
+    });
+    const timer = window.setTimeout(() => {
+      pageInner.style.transition = '';
+      pageInner.style.translate = '';
+    }, 440);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
   }, [folded]);
 
   const appLink = useAppDownloadLink();
@@ -246,7 +276,7 @@ export function Sidebar() {
         native
         blur={28}
         tint={0.36}
-        className={`ot-side absolute ${isMacDesktop() ? 'top-9' : 'top-2.5'} bottom-2.5 left-2.5 z-(--z-web-chrome) flex w-[calc(var(--web-navigation-width)-14px)] flex-col rounded-[24px] before:pointer-events-none before:absolute before:inset-0 before:rounded-[inherit] before:bg-white/45 before:ring-1 before:ring-inset before:ring-black/[0.06] dark:before:bg-white/[0.06] dark:before:ring-white/[0.11] max-sm:inset-y-0 max-sm:left-0 max-sm:w-[min(300px,82vw)] max-sm:rounded-none max-sm:-translate-x-full max-sm:transition-transform max-sm:duration-(--duration-panel) max-sm:ease-panel max-sm:data-[open=true]:translate-none`}
+        className={`ot-side absolute ${isMacDesktop() ? 'top-9' : 'top-2.5'} bottom-2.5 left-2.5 z-(--z-web-chrome) flex w-[246px] flex-col rounded-[24px] border border-(--labelDivider) bg-(--glassMaterialBackground) shadow-[0_12px_36px_var(--glassMaterialShadowColor)] max-sm:inset-y-0 max-sm:left-0 max-sm:w-[min(300px,82vw)] max-sm:rounded-none max-sm:-translate-x-full max-sm:transition-transform max-sm:duration-(--duration-panel) max-sm:ease-panel max-sm:data-[open=true]:translate-none`}
         data-open={drawerOpen}
         data-folded={folded}
       >
@@ -277,7 +307,7 @@ export function Sidebar() {
           {signedIn && <PlaylistsNav onNavigate={close} />}
           {spotifySignedIn && <SpotifyNav onNavigate={close} />}
         </div>
-        <div className="ot-side-bottom mx-2.5 mb-2.5 flex flex-col gap-2 rounded-[18px] bg-white/[0.08] p-2.5">
+        <div className="ot-side-bottom mx-2.5 mb-2.5 flex flex-col gap-2 rounded-[18px] border border-(--labelDivider) bg-(--systemQuinary) p-2.5">
           <div className="ot-side-full flex flex-col">
             <AccountButton />
           </div>
@@ -285,31 +315,57 @@ export function Sidebar() {
             <AccountButton compact />
           </div>
           <div className="ot-side-foot flex flex-col gap-1.5 pt-1">
-            <div className={`flex items-center ${folded ? 'justify-center' : 'justify-between'}`}>
-              {!folded && (
-                <a className="ot-side-android inline-flex items-center gap-1 ps-1 type-callout text-primary hover:underline" href={appLink.href} target="_blank" rel="noreferrer">
-                  <span>{appLink.label}</span>
-                  <ArrowUpRight size={14} strokeWidth={2} />
-                </a>
-              )}
-              <PrefetchNavLink
-                to="/settings"
-                className={`grid place-items-center rounded-full text-secondary transition-colors hover:bg-white/[0.08] hover:text-primary aria-[current=page]:bg-white/[0.14] aria-[current=page]:text-primary ${
-                  folded ? 'size-9 self-center' : 'size-7'
-                }`}
-                aria-label="Settings"
-                title="Settings"
-                onClick={close}
-              >
-                <Settings size={folded ? 19 : 17} strokeWidth={1.9} />
-              </PrefetchNavLink>
-            </div>
-            <div className="ot-side-full px-1 text-[11px] text-tertiary">
-              Crafted by{' '}
-              <a href="https://github.com/HyperSpandan" target="_blank" rel="noreferrer" className="text-secondary hover:text-primary underline transition-colors">
-                Spandan Dhage
-              </a>
-            </div>
+            {isTauriDesktop() ? (
+              <div className={`flex items-center ${folded ? 'justify-center' : 'justify-between px-1'}`}>
+                {!folded && (
+                  <div className="ot-side-full text-[11px] text-tertiary">
+                    Crafted by{' '}
+                    <a href="https://github.com/HyperSpandan" target="_blank" rel="noreferrer" className="text-secondary hover:text-primary underline transition-colors">
+                      Spandan Dhage
+                    </a>
+                  </div>
+                )}
+                <PrefetchNavLink
+                  to="/settings"
+                  className={`grid place-items-center rounded-full text-secondary transition-colors hover:bg-(--systemQuaternary) hover:text-primary aria-[current=page]:bg-(--systemQuaternary) aria-[current=page]:text-primary ${
+                    folded ? 'size-9 self-center' : 'size-7'
+                  }`}
+                  aria-label="Settings"
+                  title="Settings"
+                  onClick={close}
+                >
+                  <Settings size={folded ? 19 : 17} strokeWidth={1.9} />
+                </PrefetchNavLink>
+              </div>
+            ) : (
+              <>
+                <div className={`flex items-center ${folded ? 'justify-center' : 'justify-between'}`}>
+                  {!folded && (
+                    <a className="ot-side-android inline-flex items-center gap-1 ps-1 type-callout text-primary hover:underline" href={appLink.href} target="_blank" rel="noreferrer">
+                      <span>{appLink.label}</span>
+                      <ArrowUpRight size={14} strokeWidth={2} />
+                    </a>
+                  )}
+                  <PrefetchNavLink
+                    to="/settings"
+                    className={`grid place-items-center rounded-full text-secondary transition-colors hover:bg-(--systemQuaternary) hover:text-primary aria-[current=page]:bg-(--systemQuaternary) aria-[current=page]:text-primary ${
+                      folded ? 'size-9 self-center' : 'size-7'
+                    }`}
+                    aria-label="Settings"
+                    title="Settings"
+                    onClick={close}
+                  >
+                    <Settings size={folded ? 19 : 17} strokeWidth={1.9} />
+                  </PrefetchNavLink>
+                </div>
+                <div className="ot-side-full px-1 text-[11px] text-tertiary">
+                  Crafted by{' '}
+                  <a href="https://github.com/HyperSpandan" target="_blank" rel="noreferrer" className="text-secondary hover:text-primary underline transition-colors">
+                    Spandan Dhage
+                  </a>
+                </div>
+              </>
+            )}
           </div>
         </div>
       </GlassCard>

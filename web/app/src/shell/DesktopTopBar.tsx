@@ -38,10 +38,10 @@ export function DesktopTopBar() {
   return (
     <header
       {...(isTauriDesktop() ? { 'data-tauri-drag-region': true } : {})}
-      className={`fixed top-0 right-0 left-(--web-navigation-width) z-[calc(var(--z-web-chrome)-2)] flex h-16 items-center justify-between px-6 max-sm:hidden backdrop-blur-xl transition-[background-color,border-color,left] duration-200 ease-out ${
+      className={`fixed top-0 right-0 left-(--web-navigation-width) z-[calc(var(--z-web-chrome)-2)] flex h-16 items-center justify-between px-6 max-sm:hidden transition-[background-color,border-color,backdrop-filter] duration-200 ease-out ${
         scrolled
-          ? 'bg-black/45 border-b border-white/[0.08]'
-          : 'bg-black/15 border-b border-white/[0.06]'
+          ? 'bg-(--systemHeaderMaterialSover) backdrop-blur-2xl border-b border-(--labelDivider)'
+          : 'bg-transparent border-b border-transparent'
       }`}
     >
       {/* Left: History navigation buttons */}
@@ -86,7 +86,7 @@ export function DesktopTopBar() {
             onClick={() => windowControl('minimize')}
             aria-label="Minimize"
             title="Minimize"
-            className="flex h-8 w-9 items-center justify-center rounded-md text-secondary transition-colors hover:bg-white/[0.08] hover:text-primary"
+            className="flex h-8 w-9 items-center justify-center rounded-md text-secondary transition-colors hover:bg-(--systemQuinary) hover:text-primary"
           >
             <Minus size={15} strokeWidth={2} />
           </button>
@@ -95,7 +95,7 @@ export function DesktopTopBar() {
             onClick={() => windowControl('toggleMaximize')}
             aria-label="Maximize"
             title="Maximize"
-            className="flex h-8 w-9 items-center justify-center rounded-md text-secondary transition-colors hover:bg-white/[0.08] hover:text-primary"
+            className="flex h-8 w-9 items-center justify-center rounded-md text-secondary transition-colors hover:bg-(--systemQuinary) hover:text-primary"
           >
             <Square size={12} strokeWidth={2} />
           </button>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { getAudio, usePlayer } from '@/state/player';
+import { useAppearance } from '@/state/appearance';
 import { useControlling, seekRemote } from '@/connect/connect';
 import { positionAt } from '@/connect/session';
 import { lengthSec } from '@/connect/shown';
@@ -71,42 +72,70 @@ export function useScrubber() {
     let frame = 0;
 
     if (remote) {
+      let lastDrawn = 0;
       const draw = () => {
-        const time = dragging !== null && dur > 0 ? dragging * dur : positionAt(remote, Date.now()) / 1000;
-        const fraction = dur > 0 ? Math.min(1, Math.max(0, time / dur)) : 0;
-        element.style.setProperty('--progress', String(fraction));
-        if (elapsed.current) elapsed.current.textContent = clock(time);
-        if (remaining.current) {
-          remaining.current.textContent = dur > 0 ? `-${clock(Math.max(0, dur - time))}` : '';
+        if (document.hidden && dragging === null) return;
+        const now = performance.now();
+        const minMs = dragging === null && useAppearance.getState().performanceMode ? 66 : 0;
+        if (now - lastDrawn >= minMs) {
+          lastDrawn = now;
+          const time = dragging !== null && dur > 0 ? dragging * dur : positionAt(remote, Date.now()) / 1000;
+          const fraction = dur > 0 ? Math.min(1, Math.max(0, time / dur)) : 0;
+          element.style.setProperty('--progress', String(fraction));
+          if (elapsed.current) elapsed.current.textContent = clock(time);
+          if (remaining.current) {
+            remaining.current.textContent = dur > 0 ? `-${clock(Math.max(0, dur - time))}` : '';
+          }
         }
-        if (remote.state?.playing || dragging !== null) frame = requestAnimationFrame(draw);
+        if ((remote.state?.playing && !document.hidden) || dragging !== null) frame = requestAnimationFrame(draw);
       };
+      const onVisibility = () => {
+        cancelAnimationFrame(frame);
+        if (!document.hidden) {
+          lastDrawn = 0;
+          draw();
+        }
+      };
+      document.addEventListener('visibilitychange', onVisibility);
       draw();
-      return () => cancelAnimationFrame(frame);
+      return () => {
+        cancelAnimationFrame(frame);
+        document.removeEventListener('visibilitychange', onVisibility);
+      };
     } else {
       const audio = getAudio();
       if (!audio) return;
+      let lastDrawn = 0;
       const draw = () => {
-        const rawDur = audio.duration;
-        const duration = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : localDuration;
-        const time = dragging !== null && duration > 0 ? dragging * duration : audio.currentTime;
-        const fraction = duration > 0 ? time / duration : 0;
-        element.style.setProperty('--progress', String(Math.min(1, Math.max(0, fraction))));
-        if (elapsed.current) elapsed.current.textContent = clock(time);
-        if (remaining.current) {
-          remaining.current.textContent = duration > 0 ? `-${clock(Math.max(0, duration - time))}` : '-0:00';
+        if (document.hidden && dragging === null) return;
+        const now = performance.now();
+        const minMs = dragging === null && useAppearance.getState().performanceMode ? 66 : 0;
+        if (now - lastDrawn >= minMs) {
+          lastDrawn = now;
+          const rawDur = audio.duration;
+          const duration = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : localDuration;
+          const time = dragging !== null && duration > 0 ? dragging * duration : audio.currentTime;
+          const fraction = duration > 0 ? time / duration : 0;
+          element.style.setProperty('--progress', String(Math.min(1, Math.max(0, fraction))));
+          if (elapsed.current) elapsed.current.textContent = clock(time);
+          if (remaining.current) {
+            remaining.current.textContent = duration > 0 ? `-${clock(Math.max(0, duration - time))}` : '-0:00';
+          }
         }
-        if (!audio.paused || dragging !== null) frame = requestAnimationFrame(draw);
+        if ((!audio.paused && !document.hidden) || dragging !== null) frame = requestAnimationFrame(draw);
       };
       const sync = () => {
         cancelAnimationFrame(frame);
+        lastDrawn = 0;
         draw();
       };
       sync();
+      document.addEventListener('visibilitychange', sync);
       const events = ['play', 'playing', 'pause', 'waiting', 'seeked', 'durationchange', 'loadedmetadata', 'timeupdate'] as const;
       for (const ev of events) audio.addEventListener(ev, sync);
       return () => {
         cancelAnimationFrame(frame);
+        document.removeEventListener('visibilitychange', sync);
         for (const ev of events) audio.removeEventListener(ev, sync);
       };
     }

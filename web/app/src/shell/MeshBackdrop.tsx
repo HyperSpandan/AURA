@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { GRID, meshPalette, type Rgb } from '@/lib/meshPalette';
+import { useAppearance } from '@/state/appearance';
 
 /*
  * The 2D fallback's banding is broken up by a still film of grain (bg-grain).
@@ -204,6 +205,7 @@ function canvasRenderer(canvas: HTMLCanvasElement): Renderer | null {
 export function MeshBackdrop({ artworkUrl, playing }: { artworkUrl: string | null; playing: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const still = useReducedMotion();
+  const performanceMode = useAppearance((s) => s.performanceMode);
   const animate = playing && !still;
   // A lost WebGL context remounts the canvas, which starts over with a fresh one.
   const [generation, setGeneration] = useState(0);
@@ -252,7 +254,8 @@ export function MeshBackdrop({ artworkUrl, playing }: { artworkUrl: string | nul
       if (animate) s.seconds += Math.min(now - last, 100) / 1000;
       last = now;
       const fade = Math.min(1, (now - s.fadeStart) / FADE_MS);
-      if (now - drawn >= FRAME_MS - 1) {
+      const targetFrameMs = performanceMode ? 1000 / 15 : FRAME_MS;
+      if (now - drawn >= targetFrameMs - 1) {
         drawn = now;
         // Ease out, so the old colours let go quickly and the new ones settle.
         renderer.draw(fade < 1 ? mix(s.from, s.to, 1 - (1 - fade) ** 3) : s.to, s.seconds);

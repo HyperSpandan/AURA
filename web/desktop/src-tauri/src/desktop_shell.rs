@@ -110,6 +110,30 @@ fn is_alt_f4_pressed() -> bool {
     false
 }
 
+/// Applies OS-native window vibrancy (macOS NSVisualEffectView, Windows Mica) so
+/// translucent surfaces are composited by WindowServer/DWM with minimal WebView GPU cost.
+pub fn apply_window_vibrancy(app: &AppHandle) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    #[cfg(target_os = "macos")]
+    {
+        use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial, NSVisualEffectState};
+        let _ = apply_vibrancy(
+            &win,
+            NSVisualEffectMaterial::UnderWindowBackground,
+            Some(NSVisualEffectState::FollowsWindowActiveState),
+            Some(12.0),
+        );
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if window_vibrancy::apply_mica(&win, None).is_err() {
+            let _ = window_vibrancy::apply_acrylic(&win, None);
+        }
+    }
+}
+
 pub fn handle_window_event(app: &AppHandle, label: &str, event: &WindowEvent) {
     if label != "main" {
         return;

@@ -9,23 +9,29 @@ interface ReplayCardsProps {
   onOpenStory: (slideIndex?: number) => void;
 }
 
+function currentMonthYear(): string {
+  const d = new Date();
+  return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getFullYear()).slice(-2)}`;
+}
+
 export function ReplayCards({
   summary,
   userName,
-  memberSince = '11/26',
+  memberSince = currentMonthYear(),
   onOpenStory,
 }: ReplayCardsProps) {
   const minutes = Math.round(summary.listenedMs / 60000);
   const topSong = summary.topSongs[0];
   const topArtist = summary.topArtists[0];
   const topAlbum = summary.topAlbums[0];
+  const year = new Date().getFullYear();
 
   const cards = useMemo(
     () => [
       {
         value: `${minutes}`,
         label: 'MINUTES LISTENED',
-        detail: `${summary.totalPlays} Plays · 2026`,
+        detail: `${summary.totalPlays} Plays · ${year}`,
         gradient: 'from-[#5E1C5C] to-[#2E1030]',
         border: 'border-[#8e2a8c]/25',
       },

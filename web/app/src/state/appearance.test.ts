@@ -7,8 +7,8 @@ it('recovers invalid persisted choices without losing valid preferences', () => 
     .toEqual({ ...DEFAULT_APPEARANCE, pureBlack: false, playerStyle: 'vinyl' });
 });
 it('saves appearance changes independently and round-trips across reloads', () => {
-  useAppearance.getState().update({ mode: 'dark', playerStyle: 'polaroid', motion: false });
+  useAppearance.getState().update({ mode: 'dark', playerStyle: 'polaroid', motion: false, performanceMode: true });
   const saved = appearanceOf(JSON.parse(localStorage.getItem('aura:appearance')!));
-  expect(saved).toMatchObject({ mode: 'dark', playerStyle: 'polaroid', motion: false });
+  expect(saved).toMatchObject({ mode: 'dark', playerStyle: 'polaroid', motion: false, performanceMode: true });
   expect(saved.accent).toBe(DEFAULT_APPEARANCE.accent);
 });

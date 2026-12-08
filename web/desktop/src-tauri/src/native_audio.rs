@@ -26,7 +26,13 @@ use symphonia_opus::OpusDecoder;
 use tauri::{AppHandle, Manager};
 use url::Url;
 
+use crate::app_database::AppDatabase;
 use crate::auth;
+use crate::automix_analyzer::{analyze_pcm_segment, MixCueAnalysis};
+use crate::dsp::{
+    builtin_autoeq_presets, compute_loudness_gain, EqConfig, MasterEqProcessor, SpectrumAnalyzer,
+};
+use crate::media_controls::MediaControlsService;
 
 const HTTP_PAGE_SIZE: usize = 256 * 1024;
 const HTTP_MAX_CACHE_PAGES: usize = 32;
@@ -70,7 +76,7 @@ fn init_native_log(path: PathBuf) {
     let _ = LOG_PATH.set(path);
 }
 
-fn native_log(msg: &str) {
+pub(crate) fn native_log(msg: &str) {
     let Some(path) = LOG_PATH.get() else {
         return;
     };
@@ -1319,6 +1325,8 @@ impl BiquadState {
 struct DeckAudioBuffer {
     ring: VecDeque<f32>,
     gain: f32,
+    loudness_gain: f32,
+    loudness_db: Option<f64>,
     lowpass: BiquadState,
     highpass: BiquadState,
     playing: bool,
@@ -1341,6 +1349,8 @@ impl DeckAudioBuffer {
         Self {
             ring: VecDeque::with_capacity(sample_rate as usize * 2 * RING_SECONDS),
             gain: 1.0,
+            loudness_gain: 1.0,
+            loudness_db: None,
             lowpass: BiquadState::bypass(),
             highpass: BiquadState::bypass(),
             playing: false,
@@ -1453,11 +1463,36 @@ impl DeckHandle {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioOutputDeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+pub struct MasterDspState {
+    pub eq: MasterEqProcessor,
+    pub spectrum: SpectrumAnalyzer,
+}
+
+enum CpalHostCmd {
+    SwitchDevice {
+        device_id: Option<String>,
+        reply: mpsc::Sender<Result<(String, u32), String>>,
+    },
+}
+
 pub struct NativeAudioService {
     decks: [DeckHandle; 2],
     output_sample_rate: u32,
     app: AppHandle,
     has_output: AtomicBool,
+    dsp: Arc<Mutex<MasterDspState>>,
+    cpal_cmd_tx: mpsc::Sender<CpalHostCmd>,
+    active_device_name: Arc<Mutex<String>>,
 }
 
 impl NativeAudioService {
@@ -1467,28 +1502,77 @@ impl NativeAudioService {
         }
         let output_sample_rate = detect_default_output_sample_rate().unwrap_or(48_000);
         native_log(&format!("NativeAudioService starting at output_sample_rate={output_sample_rate}"));
+
+        let initial_eq = app
+            .try_state::<AppDatabase>()
+            .map(|db| db.load_eq_config())
+            .unwrap_or_default();
+        let mut eq_proc = MasterEqProcessor::new(output_sample_rate);
+        eq_proc.update_config(initial_eq);
+        let dsp = Arc::new(Mutex::new(MasterDspState {
+            eq: eq_proc,
+            spectrum: SpectrumAnalyzer::new(),
+        }));
+
         let deck0 = spawn_deck_worker(0, output_sample_rate, app.clone());
         let deck1 = spawn_deck_worker(1, output_sample_rate, app.clone());
 
         let audio0 = Arc::clone(&deck0.audio);
         let audio1 = Arc::clone(&deck1.audio);
+        let dsp_cpal = Arc::clone(&dsp);
         let app_cb = app.clone();
+        let active_device_name = Arc::new(Mutex::new("Default Output".to_string()));
+        let active_dev_cpal = Arc::clone(&active_device_name);
 
         let (ready_tx, ready_rx) = mpsc::channel::<bool>();
+        let (cpal_cmd_tx, cpal_cmd_rx) = mpsc::channel::<CpalHostCmd>();
+
         std::thread::Builder::new()
             .name("aura-cpal-host".to_string())
             .spawn(move || {
-                let stream_res = start_cpal_output(audio0, audio1, output_sample_rate);
-                if let Err(ref e) = stream_res {
-                    native_log(&format!("start_cpal_output FAILED: {e}"));
-                } else {
-                    native_log("start_cpal_output OK");
+                let mut current_stream: Option<cpal::Stream> = None;
+                match start_cpal_output(
+                    Arc::clone(&audio0),
+                    Arc::clone(&audio1),
+                    Arc::clone(&dsp_cpal),
+                    output_sample_rate,
+                    None,
+                ) {
+                    Ok((stream, dev_name)) => {
+                        native_log(&format!("start_cpal_output OK ({dev_name})"));
+                        *active_dev_cpal.lock().unwrap() = dev_name;
+                        current_stream = Some(stream);
+                        let _ = ready_tx.send(true);
+                    }
+                    Err(e) => {
+                        native_log(&format!("start_cpal_output FAILED: {e}"));
+                        let _ = ready_tx.send(false);
+                    }
                 }
-                let ok = stream_res.is_ok();
-                let _ = ready_tx.send(ok);
-                if let Ok(_stream) = stream_res {
-                    loop {
-                        std::thread::sleep(Duration::from_secs(3600));
+
+                while let Ok(cmd) = cpal_cmd_rx.recv() {
+                    match cmd {
+                        CpalHostCmd::SwitchDevice { device_id, reply } => {
+                            drop(current_stream.take());
+                            match start_cpal_output(
+                                Arc::clone(&audio0),
+                                Arc::clone(&audio1),
+                                Arc::clone(&dsp_cpal),
+                                output_sample_rate,
+                                device_id.as_deref(),
+                            ) {
+                                Ok((stream, dev_name)) => {
+                                    native_log(&format!("Switched output device to {dev_name}"));
+                                    *active_dev_cpal.lock().unwrap() = dev_name.clone();
+                                    current_stream = Some(stream);
+                                    let _ = reply.send(Ok((dev_name, output_sample_rate)));
+                                }
+                                Err(e) => {
+                                    native_log(&format!("SwitchDevice FAILED: {e}"));
+                                    let _ = reply.send(Err(e));
+                                }
+                            }
+                        }
                     }
                 }
             })
@@ -1497,7 +1581,8 @@ impl NativeAudioService {
         let output_ok = ready_rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false);
         native_log(&format!("NativeAudioService ready has_output={output_ok}"));
 
-        // Background ticker pushes smooth time/status updates to the WebView every 150ms when playing.
+        // Background ticker pushes smooth time/status updates to the WebView every 150ms when playing
+        // and syncs OS media controls (souvlaki).
         let tick0 = Arc::clone(&deck0.audio);
         let tick1 = Arc::clone(&deck1.audio);
         std::thread::Builder::new()
@@ -1507,6 +1592,7 @@ impl NativeAudioService {
                 let mut prev_status = [String::new(), String::new()];
                 loop {
                     std::thread::sleep(Duration::from_millis(150));
+                    let mut active_playing: Option<(bool, f64)> = None;
                     for (idx, buf) in [(0usize, &tick0), (1usize, &tick1)] {
                         let snap = {
                             let Ok(g) = buf.lock() else { continue };
@@ -1518,6 +1604,16 @@ impl NativeAudioService {
                         if changed || snap.status == "playing" || snap.status == "buffering" {
                             emit_deck_snapshot(&app_cb, &snap);
                         }
+                        if snap.status == "playing" {
+                            active_playing = Some((true, snap.current_time));
+                        } else if active_playing.is_none() && snap.status == "paused" {
+                            active_playing = Some((false, snap.current_time));
+                        }
+                    }
+                    if let Some(mc) = app_cb.try_state::<MediaControlsService>() {
+                        if let Some((playing, pos)) = active_playing {
+                            mc.update_playback(Some(playing), pos, false);
+                        }
                     }
                 }
             })
@@ -1528,7 +1624,135 @@ impl NativeAudioService {
             output_sample_rate,
             app,
             has_output: AtomicBool::new(output_ok),
+            dsp,
+            cpal_cmd_tx,
+            active_device_name,
         }
+    }
+
+    pub fn output_sample_rate(&self) -> u32 {
+        self.output_sample_rate
+    }
+
+    pub fn active_device_name(&self) -> String {
+        self.active_device_name.lock().unwrap().clone()
+    }
+
+    pub fn list_output_devices(&self) -> Vec<AudioOutputDeviceInfo> {
+        let host = cpal::default_host();
+        let default_name = host
+            .default_output_device()
+            .and_then(|d| d.name().ok())
+            .unwrap_or_default();
+        let Ok(devices) = host.output_devices() else {
+            return Vec::new();
+        };
+        devices
+            .filter_map(|dev| {
+                let name = dev.name().ok()?;
+                let cfg = dev.default_output_config().ok()?;
+                Some(AudioOutputDeviceInfo {
+                    id: name.clone(),
+                    is_default: name == default_name,
+                    name,
+                    sample_rate: cfg.sample_rate().0,
+                    channels: cfg.channels(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn set_output_device(&self, device_id: Option<String>) -> Result<String, String> {
+        let (tx, rx) = mpsc::channel();
+        self.cpal_cmd_tx
+            .send(CpalHostCmd::SwitchDevice {
+                device_id,
+                reply: tx,
+            })
+            .map_err(|_| "Audio host thread unavailable".to_string())?;
+        let (name, _sr) = rx
+            .recv_timeout(Duration::from_secs(4))
+            .map_err(|_| "Timed out switching audio device".to_string())??;
+        self.has_output.store(true, Ordering::Relaxed);
+        Ok(name)
+    }
+
+    pub fn get_eq_config(&self) -> EqConfig {
+        self.dsp.lock().unwrap().eq.config()
+    }
+
+    pub fn set_eq_config(&self, cfg: EqConfig) -> EqConfig {
+        let norm_enabled = cfg.loudness_norm;
+        let target_lufs = cfg.target_lufs;
+        {
+            let mut g = self.dsp.lock().unwrap();
+            g.eq.update_config(cfg.clone());
+        }
+        if let Some(db) = self.app.try_state::<AppDatabase>() {
+            db.save_eq_config(&cfg);
+        }
+        for d in &self.decks {
+            if let Ok(mut g) = d.audio.lock() {
+                g.loudness_gain = compute_loudness_gain(g.loudness_db, target_lufs, norm_enabled);
+            }
+        }
+        cfg
+    }
+
+    pub fn spectrum_bands(&self) -> [f32; 32] {
+        let Ok(mut g) = self.dsp.try_lock() else {
+            return [0.0; 32];
+        };
+        g.spectrum.compute_bands(self.output_sample_rate)
+    }
+
+    fn active_deck_index(&self) -> usize {
+        for idx in [0usize, 1usize] {
+            if let Ok(g) = self.decks[idx].audio.lock() {
+                if g.playing || g.has_audio_ready {
+                    return idx;
+                }
+            }
+        }
+        0
+    }
+
+    pub fn pause_active(&self) {
+        let idx = self.active_deck_index();
+        let _ = self.pause(idx);
+    }
+
+    pub fn resume_active_if_paused(&self) {
+        let idx = self.active_deck_index();
+        let _ = self.play(idx);
+    }
+
+    pub fn toggle_active(&self) {
+        let idx = self.active_deck_index();
+        let is_playing = self.decks[idx]
+            .audio
+            .lock()
+            .map(|g| g.playing)
+            .unwrap_or(false);
+        if is_playing {
+            let _ = self.pause(idx);
+        } else {
+            let _ = self.play(idx);
+        }
+    }
+
+    pub fn seek_active(&self, sec: f64) {
+        let idx = self.active_deck_index();
+        let _ = self.seek(idx, sec);
+    }
+
+    pub fn active_position_sec(&self) -> f64 {
+        let idx = self.active_deck_index();
+        self.decks[idx]
+            .audio
+            .lock()
+            .map(|g| g.current_time())
+            .unwrap_or(0.0)
     }
 
     pub fn is_available(&self) -> bool {
@@ -1544,11 +1768,14 @@ impl NativeAudioService {
         start_sec: f64,
         autoplay: bool,
         duration_hint: Option<f64>,
+        loudness_db: Option<f64>,
     ) -> Result<u64, String> {
         let d = self.decks.get(deck).ok_or_else(|| format!("Invalid deck {deck}"))?;
         let load_id = d.bump_cancel();
+        let eq_cfg = self.get_eq_config();
+        let l_gain = compute_loudness_gain(loudness_db, eq_cfg.target_lufs, eq_cfg.loudness_norm);
         native_log(&format!(
-            "deck {deck} load {load_id} start_sec={start_sec:.2} mime={mime} {}",
+            "deck {deck} load {load_id} start_sec={start_sec:.2} mime={mime} loudness_gain={l_gain:.3} {}",
             summarize_url(&url)
         ));
         if let Ok(mut g) = d.audio.lock() {
@@ -1561,6 +1788,8 @@ impl NativeAudioService {
             g.seek_base_sec = start_sec.max(0.0);
             g.played_frames = 0;
             g.duration_sec = duration_hint.unwrap_or(0.0);
+            g.loudness_db = loudness_db;
+            g.loudness_gain = l_gain;
             g.last_error = None;
             g.active_load_id = load_id;
             g.has_audio_ready = false;
@@ -1583,12 +1812,15 @@ impl NativeAudioService {
         start_sec: f64,
         autoplay: bool,
         duration_hint: Option<f64>,
+        loudness_db: Option<f64>,
     ) -> Result<u64, String> {
         let bytes = BASE64
             .decode(data_base64.as_bytes())
             .map_err(|e| format!("Invalid audio base64: {e}"))?;
         let d = self.decks.get(deck).ok_or_else(|| format!("Invalid deck {deck}"))?;
         let load_id = d.bump_cancel();
+        let eq_cfg = self.get_eq_config();
+        let l_gain = compute_loudness_gain(loudness_db, eq_cfg.target_lufs, eq_cfg.loudness_norm);
         native_log(&format!(
             "deck {deck} load {load_id} offline start_sec={start_sec:.2} mime={mime} bytes={}",
             bytes.len()
@@ -1603,6 +1835,8 @@ impl NativeAudioService {
             g.seek_base_sec = start_sec.max(0.0);
             g.played_frames = 0;
             g.duration_sec = duration_hint.unwrap_or(0.0);
+            g.loudness_db = loudness_db;
+            g.loudness_gain = l_gain;
             g.last_error = None;
             g.active_load_id = load_id;
             g.has_audio_ready = false;
@@ -2143,6 +2377,8 @@ fn render_mixed_stereo(
     channels: usize,
     deck0: &Arc<Mutex<DeckAudioBuffer>>,
     deck1: &Arc<Mutex<DeckAudioBuffer>>,
+    dsp: &Arc<Mutex<MasterDspState>>,
+    stereo_scratch: &mut Vec<f32>,
 ) {
     for s in out.iter_mut() {
         *s = 0.0;
@@ -2151,6 +2387,11 @@ fn render_mixed_stereo(
         return;
     }
     let frames = out.len() / channels;
+    stereo_scratch.resize(frames * 2, 0.0);
+    for s in stereo_scratch.iter_mut() {
+        *s = 0.0;
+    }
+
     for deck in [deck0, deck1] {
         let Ok(mut g) = deck.try_lock() else { continue };
         if !g.playing {
@@ -2158,6 +2399,7 @@ fn render_mixed_stereo(
         }
         let mut played = 0u64;
         let mut sq_sum = 0.0f32;
+        let total_gain = g.gain * g.loudness_gain;
         for f in 0..frames {
             let (Some(raw_l), Some(raw_r)) = (g.ring.pop_front(), g.ring.pop_front()) else {
                 if g.decoder_eof {
@@ -2178,17 +2420,12 @@ fn render_mixed_stereo(
             played += 1;
             let (l, r) = g.highpass.process(raw_l, raw_r);
             let (l, r) = g.lowpass.process(l, r);
-            let gl = l * g.gain;
-            let gr = r * g.gain;
+            let gl = l * total_gain;
+            let gr = r * total_gain;
             sq_sum += 0.5 * (gl * gl + gr * gr);
 
-            let base = f * channels;
-            if channels == 1 {
-                out[base] = (out[base] + 0.5 * (gl + gr)).clamp(-1.0, 1.0);
-            } else {
-                out[base] = (out[base] + gl).clamp(-1.0, 1.0);
-                out[base + 1] = (out[base + 1] + gr).clamp(-1.0, 1.0);
-            }
+            stereo_scratch[f * 2] += gl;
+            stereo_scratch[f * 2 + 1] += gr;
         }
         if played > 0 {
             g.played_frames += played;
@@ -2196,17 +2433,43 @@ fn render_mixed_stereo(
             g.rms_sq_avg = g.rms_sq_avg * 0.7 + avg * 0.3;
         }
     }
+
+    if let Ok(mut d) = dsp.try_lock() {
+        d.eq.process_buffer(stereo_scratch);
+        d.spectrum.push_stereo(stereo_scratch);
+    }
+
+    for f in 0..frames {
+        let l = stereo_scratch[f * 2].clamp(-1.0, 1.0);
+        let r = stereo_scratch[f * 2 + 1].clamp(-1.0, 1.0);
+        let base = f * channels;
+        if channels == 1 {
+            out[base] = 0.5 * (l + r);
+        } else {
+            out[base] = l;
+            out[base + 1] = r;
+        }
+    }
 }
 
 fn start_cpal_output(
     deck0: Arc<Mutex<DeckAudioBuffer>>,
     deck1: Arc<Mutex<DeckAudioBuffer>>,
+    dsp: Arc<Mutex<MasterDspState>>,
     expected_sr: u32,
-) -> Result<cpal::Stream, String> {
+    device_id: Option<&str>,
+) -> Result<(cpal::Stream, String), String> {
     let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .ok_or_else(|| "No default audio output device".to_string())?;
+    let device = if let Some(target_name) = device_id.filter(|s| !s.is_empty()) {
+        host.output_devices()
+            .ok()
+            .and_then(|mut devs| devs.find(|d| d.name().ok().as_deref() == Some(target_name)))
+            .or_else(|| host.default_output_device())
+    } else {
+        host.default_output_device()
+    }
+    .ok_or_else(|| "No audio output device available".to_string())?;
+    let device_name = device.name().unwrap_or_else(|_| "Audio Output".to_string());
     let default_cfg = device
         .default_output_config()
         .map_err(|e| format!("Failed querying audio device config: {e}"))?;
@@ -2219,12 +2482,13 @@ fn start_cpal_output(
         let _ = err;
     };
 
+    let mut stereo_scratch = Vec::<f32>::with_capacity(4096);
     let stream = match sample_format {
         cpal::SampleFormat::F32 => device
             .build_output_stream(
                 &cfg,
                 move |data: &mut [f32], _| {
-                    render_mixed_stereo(data, channels, &deck0, &deck1);
+                    render_mixed_stereo(data, channels, &deck0, &deck1, &dsp, &mut stereo_scratch);
                 },
                 err_fn,
                 None,
@@ -2237,7 +2501,14 @@ fn start_cpal_output(
                     &cfg,
                     move |data: &mut [i16], _| {
                         f32_buf.resize(data.len(), 0.0);
-                        render_mixed_stereo(&mut f32_buf, channels, &deck0, &deck1);
+                        render_mixed_stereo(
+                            &mut f32_buf,
+                            channels,
+                            &deck0,
+                            &deck1,
+                            &dsp,
+                            &mut stereo_scratch,
+                        );
                         for (dst, &src) in data.iter_mut().zip(f32_buf.iter()) {
                             *dst = (src * i16::MAX as f32).clamp(i16::MIN as f32, i16::MAX as f32) as i16;
                         }
@@ -2254,7 +2525,14 @@ fn start_cpal_output(
                     &cfg,
                     move |data: &mut [u16], _| {
                         f32_buf.resize(data.len(), 0.0);
-                        render_mixed_stereo(&mut f32_buf, channels, &deck0, &deck1);
+                        render_mixed_stereo(
+                            &mut f32_buf,
+                            channels,
+                            &deck0,
+                            &deck1,
+                            &dsp,
+                            &mut stereo_scratch,
+                        );
                         for (dst, &src) in data.iter_mut().zip(f32_buf.iter()) {
                             *dst = ((src * 0.5 + 0.5) * u16::MAX as f32).clamp(0.0, u16::MAX as f32) as u16;
                         }
@@ -2270,7 +2548,7 @@ fn start_cpal_output(
     stream
         .play()
         .map_err(|e| format!("Failed starting audio output stream: {e}"))?;
-    Ok(stream)
+    Ok((stream, device_name))
 }
 
 #[derive(Deserialize)]
@@ -2288,6 +2566,7 @@ pub struct AudioLoadParams {
     #[serde(default = "default_true")]
     pub autoplay: bool,
     pub duration_hint: Option<f64>,
+    pub loudness_db: Option<f64>,
 }
 
 fn default_true() -> bool {
@@ -2304,12 +2583,51 @@ pub fn handle_audio_bridge(
             let p: AudioLoadParams =
                 serde_json::from_value(params).map_err(|e| format!("Invalid audio.load params: {e}"))?;
             let load_id = if let Some(b64) = p.data_base64 {
-                svc.load_bytes(p.deck, b64, p.mime, p.start_sec, p.autoplay, p.duration_hint)?
+                svc.load_bytes(
+                    p.deck,
+                    b64,
+                    p.mime,
+                    p.start_sec,
+                    p.autoplay,
+                    p.duration_hint,
+                    p.loudness_db,
+                )?
             } else if let Some(url) = p.url {
-                svc.load(p.deck, url, p.mime, p.headers, p.start_sec, p.autoplay, p.duration_hint)?
+                svc.load(
+                    p.deck,
+                    url,
+                    p.mime,
+                    p.headers,
+                    p.start_sec,
+                    p.autoplay,
+                    p.duration_hint,
+                    p.loudness_db,
+                )?
             } else {
                 return Err("audio.load requires url or dataBase64".to_string());
             };
+            Ok(json!({ "loadId": load_id }))
+        }
+        "audio.loadFile" => {
+            let deck = params.get("deck").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let path = params
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "audio.loadFile requires path".to_string())?
+                .to_string();
+            let start_sec = params.get("startSec").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let autoplay = params.get("autoplay").and_then(|v| v.as_bool()).unwrap_or(true);
+            let duration_hint = params.get("durationHint").and_then(|v| v.as_f64());
+            let load_id = svc.load(
+                deck,
+                path,
+                String::new(),
+                HashMap::new(),
+                start_sec,
+                autoplay,
+                duration_hint,
+                None,
+            )?;
             Ok(json!({ "loadId": load_id }))
         }
         "audio.play" => {
@@ -2346,6 +2664,54 @@ pub fn handle_audio_bridge(
         "audio.state" => {
             let deck = params.get("deck").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
             Ok(serde_json::to_value(svc.state(deck)?).unwrap_or(json!({})))
+        }
+        "audio.listDevices" => {
+            let devices = svc.list_output_devices();
+            let active = svc.active_device_name();
+            Ok(json!({ "devices": devices, "activeDevice": active }))
+        }
+        "audio.setDevice" => {
+            let device_id = params
+                .get("deviceId")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .filter(|s| !s.is_empty());
+            let name = svc.set_output_device(device_id)?;
+            Ok(json!({ "activeDevice": name }))
+        }
+        "audio.getEq" => Ok(serde_json::to_value(svc.get_eq_config()).unwrap_or(json!({}))),
+        "audio.setEq" => {
+            let cfg: EqConfig = serde_json::from_value(params)
+                .map_err(|e| format!("Invalid EqConfig: {e}"))?;
+            let updated = svc.set_eq_config(cfg);
+            Ok(serde_json::to_value(updated).unwrap_or(json!({})))
+        }
+        "audio.listAutoEq" => {
+            Ok(serde_json::to_value(builtin_autoeq_presets()).unwrap_or(json!([])))
+        }
+        "audio.spectrum" => {
+            let bands = svc.spectrum_bands();
+            Ok(json!({ "bands": bands.to_vec() }))
+        }
+        "audio.analyzeMix" => {
+            let deck = params.get("deck").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let d = svc.decks.get(deck).ok_or_else(|| format!("Invalid deck {deck}"))?;
+            let pcm_slice: Vec<f32> = d
+                .audio
+                .lock()
+                .map(|g| g.ring.iter().copied().collect())
+                .unwrap_or_default();
+            let (energy_db, bpm, crossfade_sec) =
+                analyze_pcm_segment(&pcm_slice, svc.output_sample_rate(), false);
+            let analysis = MixCueAnalysis {
+                bpm,
+                head_energy_db: energy_db,
+                tail_energy_db: energy_db,
+                mix_in_sec: 0.0,
+                mix_out_before_end_sec: crossfade_sec,
+                crossfade_sec,
+            };
+            Ok(serde_json::to_value(analysis).unwrap_or(json!({})))
         }
         _ => Err(format!("Unknown audio method: {method}")),
     }

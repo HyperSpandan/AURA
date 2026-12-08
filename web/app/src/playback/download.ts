@@ -8,7 +8,7 @@ import {
   type OfflineTrackRecord,
 } from '@/data/download/offlineStore';
 import { getBridge } from '@/extension/bridge';
-import { isTauriDesktop } from '@/extension/tauriBridge';
+import { isTauriDesktop, resolveDirectYoutubeAudio } from '@/extension/tauriBridge';
 import { ytAuthSnapshot } from '@/extension/useYtAuth';
 import type { Track } from '@/data/music/types';
 import { lookupLyrics, type LyricsResult } from '@/lyrics/repository';
@@ -399,9 +399,35 @@ export async function downloadTrack(track: Track): Promise<OfflineTrackRecord> {
       }
     }
 
-    // 3. Fallback to YouTube: try VISIONOS directly first, then resolvePlayer (with signed-in retry for age gates),
-    // downloading either via Rust reqwest (direct URLs) or SabrStream (SABR-only clients like YTMUSIC/WEB).
-    trackLog.i(`Resolving YouTube stream for desktop download`, track.videoId);
+    // 3. Fallback to YouTube: use Rust native VISIONOS resolver + reqwest downloader first
+    // (mirrors LastWave-Desktop: no BotGuard/SABR needed, embeds ID3/MP4 tags + artwork via lofty).
+    try {
+      const directRust = await resolveDirectYoutubeAudio(track.videoId, false);
+      if (directRust?.url) {
+        const mime = directRust.mime?.split(';')[0]?.toLowerCase() || 'audio/mp4';
+        const ext = mime.includes('webm') ? 'webm' : mime.includes('opus') ? 'opus' : 'm4a';
+        const kbps = Math.round((directRust.bitrate ?? 128000) / 1000);
+        const format = `${directRust.codec.toUpperCase()} ${kbps}kbps`;
+        try {
+          const saved = await saveFromUrl(directRust.url, mime, format, 'YouTube', ext);
+          trackLog.i(`Saved track to desktop offline storage via Rust VISIONOS (${saved.format}, ${(saved.sizeBytes / (1024 * 1024)).toFixed(1)} MB)`, track.videoId);
+          return saved;
+        } catch (err) {
+          trackLog.w(`Rust VISIONOS download failed (${String(err)}), retrying with fresh URL`, track.videoId);
+          const refreshed = await resolveDirectYoutubeAudio(track.videoId, true);
+          if (refreshed?.url) {
+            const saved = await saveFromUrl(refreshed.url, mime, format, 'YouTube', ext);
+            trackLog.i(`Saved track to desktop offline storage via refreshed Rust VISIONOS (${saved.format})`, track.videoId);
+            return saved;
+          }
+        }
+      }
+    } catch (err) {
+      trackLog.w(`Rust VISIONOS download resolver failed: ${String(err)}`, track.videoId);
+    }
+
+    // 3b. JS Innertube fallback if Rust VISIONOS could not resolve (e.g. age-gated signed-in track).
+    trackLog.i(`Resolving YouTube stream via JS fallback for desktop download`, track.videoId);
     let yt = await getInnertube();
 
     type CandidateInfo = { client: PlayerClientName; info: InstanceType<typeof YT.VideoInfo>; activeYt: Innertube };

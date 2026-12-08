@@ -160,9 +160,6 @@
   initial-value: 260px;
 }
 @media (min-width: 484px) {
-  :root {
-    transition: --web-navigation-width .38s var(--ot-ease-settle);
-  }
   :root[data-sidebar='collapsed'] {
     --web-navigation-width: 72px;
   }

@@ -103,7 +103,7 @@ export default function LibraryPage() {
             <button
               type="button"
               onClick={() => setCreating(true)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-key px-4 py-2 type-callout font-semibold text-white transition-opacity hover:opacity-90"
+              className="inline-flex items-center gap-1.5 rounded-full bg-(--ot-seed) px-4 py-2 type-callout font-semibold text-white transition-opacity hover:opacity-90"
             >
               <Plus size={16} strokeWidth={2.2} />
               New Playlist

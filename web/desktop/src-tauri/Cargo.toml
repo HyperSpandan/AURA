@@ -29,6 +29,18 @@ tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
 base64 = "0.22"
 sha1 = "0.10"
+hmac = "0.12"
+md-5 = "0.10"
+souvlaki = "0.8"
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+lofty = "0.22"
+rquickjs = "0.14.0"
+rustfft = "6"
+walkdir = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+regex = "1"
+window-vibrancy = "0.6"
 
 [profile.release]
 opt-level = 3

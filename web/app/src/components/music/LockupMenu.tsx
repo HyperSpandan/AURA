@@ -1,18 +1,24 @@
 import {
+  ChevronLeft,
+  ChevronRight,
   Download,
   Image as ImageIcon,
   ListEnd,
+  ListPlus,
   ListStart,
   Loader2,
   MoreHorizontal,
   Pin,
   Play,
+  Plus,
   Share2,
 } from 'lucide-react';
 import { useCallback, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { Menu, MenuItem, type MenuPlacement, MenuSeparator } from '@/components/Menu';
+import { Menu, MenuHeader, MenuItem, type MenuPlacement, MenuSeparator } from '@/components/Menu';
+import { CreatePlaylistModal } from '@/components/music/CreatePlaylistModal';
 import { useDownloads } from '@/data/download/useDownloads';
+import { useAddToPlaylist, useLibraryPlaylists, useSignedIn } from '@/data/music/queries';
 import type { MusicItem } from '@/data/music/types';
 import { usePinnedStore } from '@/data/pinned/pinnedStore';
 import { usePlayer } from '@/state/player';
@@ -31,8 +37,13 @@ export function LockupMenu({
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [copied, setCopied] = useState(false);
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
+  const [pickingPlaylist, setPickingPlaylist] = useState(false);
+  const [creatingPlaylist, setCreatingPlaylist] = useState(false);
 
   const navigate = useNavigate();
+  const signedIn = useSignedIn();
+  const playlists = useLibraryPlaylists();
+  const addToPlaylist = useAddToPlaylist();
   const playNext = usePlayer((s) => s.playNext);
   const addToQueue = usePlayer((s) => s.addToQueue);
 
@@ -42,7 +53,29 @@ export function LockupMenu({
   const isDownloading = useDownloads((s) => Boolean(s.playlistProgress[item.id]));
   const downloadPlaylist = useDownloads((s) => s.downloadPlaylist);
 
-  const close = useCallback(() => setAnchor(null), []);
+  const close = useCallback(() => {
+    setAnchor(null);
+    setPickingPlaylist(false);
+  }, []);
+
+  const saveTracksToPlaylist = async (playlistId: string) => {
+    setLoadingAction('save');
+    close();
+    try {
+      const tracks = await getTracks();
+      const videoIds = tracks.map((t) => t.videoId).filter(Boolean);
+      for (const videoId of videoIds) {
+        await addToPlaylist.mutateAsync({ playlistId, videoId }).catch(() => {});
+      }
+      useDownloads.setState({
+        notice: { text: `Added ${videoIds.length} song(s) from "${item.title}" to playlist.`, at: Date.now() },
+      });
+    } catch {
+      // Ignored
+    } finally {
+      setLoadingAction(null);
+    }
+  };
 
   const getTracks = async () => {
     if (item.kind === 'playlist') {
@@ -170,15 +203,45 @@ export function LockupMenu({
 
       {anchor && (
         <Menu anchor={anchor} placement={placement} onClose={close} label={item.title}>
-          <MenuItem
-            icon={<Play size={15} />}
-            onSelect={() => {
-              close();
-              void playItem(item);
-            }}
-          >
-            Play
-          </MenuItem>
+          {pickingPlaylist ? (
+            <>
+              <MenuItem icon={<ChevronLeft size={14} />} onSelect={() => setPickingPlaylist(false)}>
+                Back
+              </MenuItem>
+              <MenuSeparator />
+              <MenuHeader>Save {item.kind === 'album' ? 'Album' : 'Playlist'} to</MenuHeader>
+              <MenuItem
+                icon={<Plus size={14} />}
+                onSelect={() => {
+                  close();
+                  setCreatingPlaylist(true);
+                }}
+              >
+                New Playlist…
+              </MenuItem>
+              {(playlists.data ?? [])
+                .filter((p) => p.id !== item.id)
+                .map((p) => (
+                  <MenuItem
+                    key={p.id}
+                    icon={<ListPlus size={14} />}
+                    onSelect={() => void saveTracksToPlaylist(p.id)}
+                  >
+                    {p.title}
+                  </MenuItem>
+                ))}
+            </>
+          ) : (
+            <>
+              <MenuItem
+                icon={<Play size={15} />}
+                onSelect={() => {
+                  close();
+                  void playItem(item);
+                }}
+              >
+                Play
+              </MenuItem>
           <MenuItem
             icon={loadingAction === 'next' ? <Loader2 size={15} className="animate-spin text-key" /> : <ListStart size={15} />}
             onSelect={handlePlayNext}
@@ -210,6 +273,19 @@ export function LockupMenu({
             {isDownloading ? 'Downloading…' : item.kind === 'album' ? 'Download Album' : 'Download Playlist'}
           </MenuItem>
 
+          {signedIn && (item.kind === 'album' || item.kind === 'playlist') && (
+            <MenuItem
+              icon={<ListPlus size={15} />}
+              onSelect={() => setPickingPlaylist(true)}
+              disabled={loadingAction !== null}
+            >
+              <span className="flex w-full items-center justify-between gap-2">
+                <span>Save to Playlist</span>
+                <ChevronRight size={14} className="text-tertiary" />
+              </span>
+            </MenuItem>
+          )}
+
           <MenuItem
             icon={<Pin size={15} className={isPinned ? 'text-key fill-key' : ''} />}
             onSelect={handleTogglePin}
@@ -226,8 +302,18 @@ export function LockupMenu({
               Download Artwork
             </MenuItem>
           )}
+            </>
+          )}
         </Menu>
       )}
+      <CreatePlaylistModal
+        open={creatingPlaylist}
+        onClose={() => setCreatingPlaylist(false)}
+        onCreated={(newPlaylistId) => {
+          setCreatingPlaylist(false);
+          if (newPlaylistId) void saveTracksToPlaylist(newPlaylistId);
+        }}
+      />
     </>
   );
 }

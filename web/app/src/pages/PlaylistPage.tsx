@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router';
 import { DetailHeader } from '@/components/music/DetailHeader';
 import { EditPlaylistModal } from '@/components/music/EditPlaylistModal';
@@ -20,20 +20,29 @@ import { detailFooter } from './pageStyles';
 /** A playlist (report §14): header, then the artwork track list, loading on as you scroll. */
 export default function PlaylistPage() {
   const id = decodeURIComponent(useParams().id ?? '');
-  const isLikedPage = id === LIKED_MUSIC_PLAYLIST;
   const [reordering, setReordering] = useState(false);
   const [editing, setEditing] = useState(false);
   const signedIn = useSignedIn();
   const customCover = usePlaylistCovers((s) => s.covers[id.replace(/^VL/, '')] ?? null);
   const moveInPlaylist = useMoveInPlaylist();
   const spotifySignedIn = useSpotifySignedIn();
-  const spotifyRows = useSpotifyRows(isLikedPage && spotifySignedIn ? LIKED_ID : '');
   const { missing } = useYouTubeReady();
   const playlist = usePlaylist(id);
   const header = playlist.data?.pages[0]?.header ?? null;
+  const isLikedPage =
+    id === LIKED_MUSIC_PLAYLIST ||
+    id === `VL${LIKED_MUSIC_PLAYLIST}` ||
+    id === 'FEmusic_liked_videos' ||
+    (header?.title === 'Liked Music' && !!header?.subtitle?.startsWith('Auto playlist'));
+  const spotifyRows = useSpotifyRows(isLikedPage && spotifySignedIn ? LIKED_ID : '');
   usePageTint(useArtworkColor(customCover ?? header?.thumbnail));
 
   const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = playlist;
+  useEffect(() => {
+    if (isLikedPage && hasNextPage && !isFetchingNextPage && !isFetchNextPageError) {
+      void fetchNextPage();
+    }
+  }, [isLikedPage, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
   const onNearEnd = useCallback(() => {
     if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
   }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);

@@ -6,6 +6,7 @@ import { Outlet, useLocation, useNavigate, useNavigationType } from 'react-route
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { config } from '@/config';
 import { isTauriDesktop } from '@/extension/tauriBridge';
+import { lastfmNowPlaying, lastfmScrobble, updateNativeMediaControls } from '@/playback/desktopAudioApi';
 import { useExtension } from '@/extension/useExtension';
 import { useRemoteConfig } from '@/config/remote';
 import { syncPublished } from '@/addons/client';
@@ -112,11 +113,28 @@ export function AppShell() {
   useEffect(() => {
     if (!isTauriDesktop()) return;
     const onDesktopEvent = (e: Event) => {
-      const detail = (e as CustomEvent<{ event?: string; data?: { action?: string; message?: string } }>).detail;
+      const detail = (e as CustomEvent<{
+        event?: string;
+        data?: { action?: string; message?: string; timeSec?: number; url?: string };
+      }>).detail;
+      if (detail?.event === 'desktop.deepLink' && detail.data?.url) {
+        const raw = detail.data.url.replace(/^aura:\/\//i, '');
+        if (raw.startsWith('track/')) navigate(`/watch?v=${encodeURIComponent(raw.slice(6))}`);
+        else if (raw.startsWith('album/')) navigate(`/album/${encodeURIComponent(raw.slice(6))}`);
+        else if (raw.startsWith('playlist/')) navigate(`/playlist/${encodeURIComponent(raw.slice(9))}`);
+        else if (raw.startsWith('settings')) navigate('/settings');
+        return;
+      }
       if (detail?.event !== 'desktop.action') return;
       const action = detail.data?.action;
       if (action === 'player.toggle') void usePlayer.getState().togglePlay();
-      else if (action === 'player.next') void usePlayer.getState().next();
+      else if (action === 'player.play') {
+        if (usePlayer.getState().status !== 'playing') void usePlayer.getState().togglePlay();
+      } else if (action === 'player.pause') {
+        if (usePlayer.getState().status === 'playing') void usePlayer.getState().togglePlay();
+      } else if (action === 'player.seek' && typeof detail.data?.timeSec === 'number') {
+        usePlayer.getState().seek(detail.data.timeSec);
+      } else if (action === 'player.next') void usePlayer.getState().next();
       else if (action === 'player.prev') void usePlayer.getState().previous();
       else if (action === 'nav.settings') navigate('/settings');
       else if (action === 'notice' && detail.data?.message) {
@@ -126,6 +144,44 @@ export function AppShell() {
     window.addEventListener('aura-desktop-event', onDesktopEvent);
     return () => window.removeEventListener('aura-desktop-event', onDesktopEvent);
   }, [navigate]);
+
+  // Sync macOS/OS Now Playing controls & Last.fm scrobbling on Desktop.
+  const nowPlaying = usePlayer((s) => s.nowPlaying);
+  const playerStatus = usePlayer((s) => s.status);
+  const isPlaying = playerStatus === 'playing';
+  const scrobbledIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isTauriDesktop() || !nowPlaying) return;
+    const artist = nowPlaying.artist || 'Unknown Artist';
+    const coverUrl = nowPlaying.artworkUrl ?? undefined;
+    const dur = nowPlaying.durationSec;
+    void updateNativeMediaControls({
+      title: nowPlaying.title,
+      artist,
+      coverUrl,
+      durationSec: dur > 0 ? dur : undefined,
+      playing: isPlaying,
+    });
+    if (isPlaying) {
+      void lastfmNowPlaying(artist, nowPlaying.title, undefined, dur > 0 ? Math.round(dur) : undefined);
+    }
+  }, [nowPlaying?.videoId, isPlaying]);
+
+  useEffect(() => {
+    if (!isTauriDesktop() || !nowPlaying || !isPlaying) return;
+    const vid = nowPlaying.videoId;
+    if (scrobbledIdRef.current === vid) return;
+    const dur = Math.max(30, nowPlaying.durationSec || 180);
+    const delayMs = Math.min(240_000, Math.round(dur * 500));
+    const timer = setTimeout(() => {
+      const st = usePlayer.getState();
+      if (st.status === 'playing' && st.nowPlaying?.videoId === vid && scrobbledIdRef.current !== vid) {
+        scrobbledIdRef.current = vid;
+        void lastfmScrobble(st.nowPlaying.artist || 'Unknown Artist', st.nowPlaying.title);
+      }
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [nowPlaying?.videoId, isPlaying]);
   // Pre-warm InnerTube & BotGuard shortly after mount so the first play doesn't cold-start.
   useEffect(() => {
     const timer = setTimeout(() => void warmPlayer().catch(() => {}), 1500);

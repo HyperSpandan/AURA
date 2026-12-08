@@ -67,7 +67,7 @@ export function SearchField({
         <Search size={15} strokeWidth={2.4} className="pointer-events-none absolute left-2.5 text-secondary" aria-hidden="true" />
         <input
           ref={input}
-          className="h-[38px] w-full rounded-pill border border-white/[0.10] bg-white/[0.08] backdrop-blur-md pt-1.5 pr-[30px] pb-[5px] pl-7 type-body text-primary placeholder:text-tertiary transition-colors focus:border-white/20 focus:bg-white/[0.12] focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+          className="h-[38px] w-full rounded-pill border border-(--searchBarBorderColor) bg-(--systemQuinary) backdrop-blur-xl pt-1.5 pr-[30px] pb-[5px] pl-7 type-body text-primary placeholder:text-tertiary shadow-[0_2px_10px_var(--radiosityShadowColor)] transition-colors focus:border-(--vibrantDivider) focus:bg-(--glassMaterialBackground) focus:outline-none [&::-webkit-search-cancel-button]:hidden"
           type="search"
           value={value}
           placeholder={placeholder}
@@ -115,7 +115,7 @@ export function SearchField({
         // The dropdown: 302px of glass, 3px under the field.
         <ul
           id={listId}
-          className="absolute top-[calc(100%+3px)] left-0 z-(--z-contextual-menus) max-h-[min(700px,70vh)] w-[302px] overflow-y-auto rounded-[9px] border border-[#00000033] bg-thick-material py-1.5 shadow-[inset_0_0_0_1px_#ffffff33,0_8px_40px_#0000008c] [backdrop-filter:blur(60px)_saturate(2.2)]"
+          className="absolute top-[calc(100%+3px)] left-0 z-(--z-contextual-menus) max-h-[min(700px,70vh)] w-[302px] overflow-y-auto rounded-[9px] border border-(--labelDivider) bg-thick-material py-1.5 shadow-[inset_0_0_0_1px_var(--systemQuaternary),0_8px_40px_var(--glassMaterialShadowColor)] [backdrop-filter:blur(60px)_saturate(2.2)]"
           role="listbox"
         >
           {options.map((option, i) => (

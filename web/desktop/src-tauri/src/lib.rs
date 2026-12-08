@@ -1,9 +1,20 @@
+mod app_database;
 mod auth;
+mod automix_analyzer;
 mod desktop_shell;
 mod discord;
+mod dsp;
+mod lastfm;
+mod local_library;
+mod log_bundle;
+mod media_controls;
 mod native_audio;
+mod network_monitor;
 mod offline;
+mod quickjs_cipher;
+mod secure_store;
 mod stream_proxy;
+mod yt_session_keeper;
 
 use auth::{
     fetch_spotify_auth_state, fetch_yt_auth_state, open_spotify_signin, open_yt_signin,
@@ -355,14 +366,169 @@ async fn bridge_call(app: AppHandle, call: BridgeCall) -> BridgeResult {
             "loopbackPort": LOOPBACK_SERVER.get().map(|s| s.port()),
             "nativeAudio": app.try_state::<native_audio::NativeAudioService>().is_some_and(|s| s.is_available())
         })),
-        "audio.load" | "audio.play" | "audio.pause" | "audio.seek" | "audio.stop"
-        | "audio.setVolume" | "audio.setFilters" | "audio.state" => {
+        "audio.load"
+        | "audio.loadFile"
+        | "audio.play"
+        | "audio.pause"
+        | "audio.seek"
+        | "audio.stop"
+        | "audio.setVolume"
+        | "audio.setFilters"
+        | "audio.state"
+        | "audio.listDevices"
+        | "audio.setDevice"
+        | "audio.getEq"
+        | "audio.setEq"
+        | "audio.listAutoEq"
+        | "audio.spectrum"
+        | "audio.analyzeMix" => {
             let svc = app.state::<native_audio::NativeAudioService>();
             match native_audio::handle_audio_bridge(&svc, call.method.as_str(), call.params) {
                 Ok(v) => ok(v),
                 Err(e) => err(e),
             }
         }
+        "media.update" => {
+            if let Some(mc) = app.try_state::<media_controls::MediaControlsService>() {
+                if let Ok(meta) = serde_json::from_value::<media_controls::MediaMetadataPayload>(
+                    call.params.clone(),
+                ) {
+                    mc.update_metadata(meta);
+                }
+                if let Some(playing) = call.params.get("playing").and_then(|v| v.as_bool()) {
+                    let pos = call
+                        .params
+                        .get("positionSec")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    mc.update_playback(Some(playing), pos, true);
+                }
+            }
+            ok(json!({}))
+        }
+        "yt.decipher" => {
+            let script = call
+                .params
+                .get("script")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let fn_name = call
+                .params
+                .get("fnName")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let input = call
+                .params
+                .get("input")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            match quickjs_cipher::eval_js_transform(script, fn_name, input) {
+                Ok(output) => ok(json!({ "output": output })),
+                Err(e) => err(e),
+            }
+        }
+        "lastfm.state" => {
+            let session = app.state::<SessionState>();
+            match lastfm::load_session(&session.secure) {
+                Some(s) => ok(json!({
+                    "connected": true,
+                    "enabled": s.enabled,
+                    "username": s.username,
+                })),
+                None => ok(json!({
+                    "connected": false,
+                    "enabled": false,
+                    "username": null,
+                })),
+            }
+        }
+        "lastfm.exchangeToken" => {
+            let api_key = call.params.get("apiKey").and_then(|v| v.as_str()).unwrap_or_default();
+            let api_secret = call.params.get("apiSecret").and_then(|v| v.as_str()).unwrap_or_default();
+            let token = call.params.get("token").and_then(|v| v.as_str()).unwrap_or_default();
+            let session = app.state::<SessionState>();
+            match lastfm::exchange_token(client, &session.secure, api_key, api_secret, token).await {
+                Ok(s) => ok(json!({ "connected": true, "enabled": s.enabled, "username": s.username })),
+                Err(e) => err(e),
+            }
+        }
+        "lastfm.setEnabled" => {
+            let enabled = call.params.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+            let session = app.state::<SessionState>();
+            if let Some(mut s) = lastfm::load_session(&session.secure) {
+                s.enabled = enabled;
+                lastfm::save_session(&session.secure, &s);
+            }
+            ok(json!({ "enabled": enabled }))
+        }
+        "lastfm.disconnect" => {
+            let session = app.state::<SessionState>();
+            lastfm::clear_session(&session.secure);
+            ok(json!({ "connected": false }))
+        }
+        "lastfm.nowPlaying" => {
+            let artist = call.params.get("artist").and_then(|v| v.as_str()).unwrap_or_default();
+            let track = call.params.get("track").and_then(|v| v.as_str()).unwrap_or_default();
+            let album = call.params.get("album").and_then(|v| v.as_str());
+            let dur = call.params.get("durationSec").and_then(|v| v.as_u64());
+            let session = app.state::<SessionState>();
+            match lastfm::update_now_playing(client, &session.secure, artist, track, album, dur).await {
+                Ok(v) => ok(v),
+                Err(e) => err(e),
+            }
+        }
+        "lastfm.scrobble" => {
+            let artist = call.params.get("artist").and_then(|v| v.as_str()).unwrap_or_default();
+            let track = call.params.get("track").and_then(|v| v.as_str()).unwrap_or_default();
+            let album = call.params.get("album").and_then(|v| v.as_str());
+            let ts = call.params.get("timestamp").and_then(|v| v.as_u64()).unwrap_or_else(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0)
+            });
+            let session = app.state::<SessionState>();
+            match lastfm::scrobble_track(client, &session.secure, artist, track, album, ts).await {
+                Ok(v) => ok(v),
+                Err(e) => err(e),
+            }
+        }
+        "library.scanLocal" => {
+            let folders: Vec<String> = call
+                .params
+                .get("folders")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let db = app.state::<app_database::AppDatabase>();
+            if let Ok(json_str) = serde_json::to_string(&folders) {
+                db.set_pref("local_folders", &json_str);
+            }
+            let tracks = local_library::scan_local_folders(&db, &folders);
+            ok(json!({ "tracks": tracks, "folders": folders }))
+        }
+        "library.listLocal" => {
+            let db = app.state::<app_database::AppDatabase>();
+            let folders: Vec<String> = db
+                .get_pref("local_folders")
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            let tracks = db.list_local_tracks();
+            ok(json!({ "tracks": tracks, "folders": folders }))
+        }
+        "library.localArtwork" => {
+            let path = call.params.get("path").and_then(|v| v.as_str()).unwrap_or_default();
+            ok(json!({ "dataUrl": local_library::extract_local_artwork_data_url(path) }))
+        }
+        "diag.exportBundle" => match log_bundle::export_diagnostic_bundle(&app) {
+            Ok(path) => ok(json!({ "path": path })),
+            Err(e) => err(e),
+        },
+        "network.status" => ok(json!({ "online": network_monitor::is_online() })),
         "yt.resolveDirect" => {
             let video_id = call
                 .params
@@ -378,9 +544,59 @@ async fn bridge_call(app: AppHandle, call: BridgeCall) -> BridgeResult {
             if video_id.is_empty() {
                 return err("Missing videoId".to_string());
             }
+            if !force {
+                if let Some(db) = app.try_state::<app_database::AppDatabase>() {
+                    if let Some(cached) = db.get_cached_stream(&video_id) {
+                        db.record_play_diag(&video_id, "resolve_cache_hit", "VISIONOS", &cached.codec, cached.bitrate);
+                        return ok(json!({
+                            "videoId": cached.video_id,
+                            "url": cached.url,
+                            "mime": cached.mime,
+                            "itag": cached.itag,
+                            "codec": cached.codec,
+                            "bitrate": cached.bitrate,
+                            "durationSec": cached.duration_sec,
+                            "title": cached.title,
+                            "author": cached.author,
+                            "thumbnails": [],
+                            "loudnessDb": cached.loudness_db,
+                            "client": "VISIONOS",
+                            "cached": true
+                        }));
+                    }
+                }
+            }
             match native_audio::resolve_direct_youtube_audio(client, &video_id, force).await {
-                Ok(v) => ok(v),
-                Err(e) => err(e),
+                Ok(v) => {
+                    if let Some(db) = app.try_state::<app_database::AppDatabase>() {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0);
+                        let rec = app_database::CachedStreamRecord {
+                            video_id: video_id.clone(),
+                            url: v.get("url").and_then(|x| x.as_str()).unwrap_or_default().to_string(),
+                            mime: v.get("mime").and_then(|x| x.as_str()).unwrap_or_default().to_string(),
+                            itag: v.get("itag").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+                            codec: v.get("codec").and_then(|x| x.as_str()).unwrap_or_default().to_string(),
+                            bitrate: v.get("bitrate").and_then(|x| x.as_u64()).unwrap_or(0),
+                            duration_sec: v.get("durationSec").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                            title: v.get("title").and_then(|x| x.as_str()).unwrap_or_default().to_string(),
+                            author: v.get("author").and_then(|x| x.as_str()).unwrap_or_default().to_string(),
+                            loudness_db: v.get("loudnessDb").and_then(|x| x.as_f64()),
+                            expires_at_unix: now + 14_400,
+                        };
+                        db.record_play_diag(&video_id, "resolve_ok", "VISIONOS", &rec.codec, rec.bitrate);
+                        db.put_cached_stream(&rec);
+                    }
+                    ok(v)
+                }
+                Err(e) => {
+                    if let Some(db) = app.try_state::<app_database::AppDatabase>() {
+                        db.record_play_diag(&video_id, "resolve_err", &e, "", 0);
+                    }
+                    err(e)
+                }
             }
         }
         "yt.registerProxy" => {
@@ -445,7 +661,9 @@ async fn bridge_call(app: AppHandle, call: BridgeCall) -> BridgeResult {
         }
         "spotify.authState" => {
             let refresh = call.params.get("refresh").and_then(|v| v.as_bool()).unwrap_or(false);
-            ok(fetch_spotify_auth_state(&app, client, refresh).await)
+            let res = fetch_spotify_auth_state(&app, client, refresh).await;
+            crate::native_audio::native_log(&format!("spotify.authState -> {}", res));
+            ok(res)
         }
         "spotify.signIn" => match open_spotify_signin(app.clone(), client.clone()) {
             Ok(()) => ok(json!({})),
@@ -455,7 +673,17 @@ async fn bridge_call(app: AppHandle, call: BridgeCall) -> BridgeResult {
             let connected = call.params.get("connected").and_then(|v| v.as_bool()).unwrap_or(true);
             {
                 let session = app.state::<SessionState>();
-                session.data.lock().unwrap().spotify_connected = connected;
+                {
+                    let mut g = session.data.lock().unwrap();
+                    g.spotify_connected = connected;
+                    if !connected {
+                        g.spotify_sp_dc = None;
+                    }
+                }
+                if !connected {
+                    *session.spotify_token.lock().unwrap() = None;
+                    *session.spotify_user.lock().unwrap() = None;
+                }
                 session.save();
             }
             ok(fetch_spotify_auth_state(&app, client, false).await)
@@ -463,16 +691,30 @@ async fn bridge_call(app: AppHandle, call: BridgeCall) -> BridgeResult {
         "spotify.playlists" => {
             let offset = call.params.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
             match spotify_playlists(&app, client, offset).await {
-                Ok(v) => ok(v),
-                Err(e) => err(e),
+                Ok(v) => {
+                    let count = v.get("items").and_then(|a| a.as_array()).map(|a| a.len()).unwrap_or(0);
+                    crate::native_audio::native_log(&format!("spotify.playlists offset={offset} items={count} total={:?} raw={:?}", v.get("total"), v.get("raw")));
+                    ok(v)
+                }
+                Err(e) => {
+                    crate::native_audio::native_log(&format!("spotify.playlists offset={offset} ERR={e}"));
+                    err(e)
+                }
             }
         }
         "spotify.tracks" => {
             let id = call.params.get("playlistId").and_then(|v| v.as_str()).unwrap_or_default();
             let offset = call.params.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
             match spotify_tracks(&app, client, id, offset).await {
-                Ok(v) => ok(v),
-                Err(e) => err(e),
+                Ok(v) => {
+                    let count = v.get("items").and_then(|a| a.as_array()).map(|a| a.len()).unwrap_or(0);
+                    crate::native_audio::native_log(&format!("spotify.tracks id={id} offset={offset} items={count} total={:?} raw={:?}", v.get("total"), v.get("raw")));
+                    ok(v)
+                }
+                Err(e) => {
+                    crate::native_audio::native_log(&format!("spotify.tracks id={id} offset={offset} ERR={e}"));
+                    err(e)
+                }
             }
         }
         "spotify.playlist" => {
@@ -546,11 +788,20 @@ pub fn run() {
             if app.config().plugins.0.contains_key("updater") {
                 let _ = app.handle().plugin(tauri_plugin_updater::Builder::new().build());
             }
+            if let Ok(app_dir) = app.path().app_data_dir() {
+                if let Ok(db) = app_database::AppDatabase::open(app_dir) {
+                    app.manage(db);
+                }
+            }
             app.manage(SessionState::load(app.handle()));
             app.manage(discord::DiscordService::new());
+            app.manage(media_controls::MediaControlsService::init(app.handle().clone()));
             app.manage(native_audio::NativeAudioService::start(app.handle().clone()));
             app.manage(desktop_shell::WindowStateStore::load(app.handle()));
+            yt_session_keeper::spawn_yt_session_keeper(app.handle().clone());
+            network_monitor::spawn_network_monitor(app.handle().clone());
             desktop_shell::restore_window_state(app.handle());
+            desktop_shell::apply_window_vibrancy(app.handle());
             #[cfg(target_os = "windows")]
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_decorations(false);
@@ -580,8 +831,21 @@ pub fn run() {
         .expect("error while building AURA desktop")
         .run(|app_handle, event| {
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { .. } = event {
-                desktop_shell::show_main_window(app_handle);
+            match &event {
+                tauri::RunEvent::Reopen { .. } => {
+                    desktop_shell::show_main_window(app_handle);
+                }
+                tauri::RunEvent::Opened { urls } => {
+                    desktop_shell::show_main_window(app_handle);
+                    for u in urls {
+                        auth::emit_bridge_event(
+                            app_handle,
+                            "desktop.deepLink",
+                            &json!({ "url": u.as_str() }),
+                        );
+                    }
+                }
+                _ => {}
             }
             let _ = (&app_handle, &event);
         });

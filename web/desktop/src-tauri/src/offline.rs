@@ -71,6 +71,10 @@ pub fn offline_save(
     meta.audio_file = audio_file;
 
     fs::write(&audio_path, &bytes).map_err(|e| format!("Failed to write audio file: {e}"))?;
+    embed_lofty_tags(&audio_path, &meta);
+    if let Ok(m) = fs::metadata(&audio_path) {
+        meta.size_bytes = m.len();
+    }
     let meta_json = serde_json::to_string(&meta).map_err(|e| format!("Failed to serialize metadata: {e}"))?;
     fs::write(&meta_path, meta_json).map_err(|e| format!("Failed to write metadata file: {e}"))?;
 
@@ -227,9 +231,14 @@ async fn download_chunked_range(client: &reqwest::Client, url: &str) -> Result<V
         let end = start + CHUNK_SIZE - 1;
         let mut req = client
             .get(url)
-            .timeout(std::time::Duration::from_secs(60))
+            .timeout(std::time::Duration::from_secs(20))
             .header("Range", format!("bytes={start}-{end}"));
-        if !url.contains("c=VISIONOS") {
+        if url.contains("c=VISIONOS") {
+            req = req.header(
+                "User-Agent",
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            );
+        } else {
             req = req
                 .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
                 .header("Origin", "https://www.youtube.com")
@@ -299,23 +308,22 @@ pub async fn offline_download_url(
     let meta_path = dir.join(format!("{id}.meta.json"));
 
     let client = crate::http_client();
-    let mut req = client.get(&url).timeout(std::time::Duration::from_secs(60));
-    if !url.contains("c=VISIONOS") {
-        req = req.header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-        if url.contains("googlevideo.com/") {
-            req = req
-                .header("Origin", "https://www.youtube.com")
-                .header("Referer", "https://www.youtube.com/");
-        }
-    }
-    let response = req
-        .send()
-        .await
-        .map_err(|e| format!("Download request failed: {e}"))?;
-
-    let bytes = if response.status().as_u16() == 403 && url.contains("googlevideo.com/") {
+    let bytes = if url.contains("googlevideo.com/") {
         download_chunked_range(client, &url).await?
     } else {
+        let mut req = client.get(&url).timeout(std::time::Duration::from_secs(45));
+        if url.contains("c=VISIONOS") {
+            req = req.header(
+                "User-Agent",
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            );
+        } else {
+            req = req.header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        }
+        let response = req
+            .send()
+            .await
+            .map_err(|e| format!("Download request failed: {e}"))?;
         if !response.status().is_success() {
             return Err(format!("Download failed with HTTP {}", response.status()));
         }
@@ -333,8 +341,77 @@ pub async fn offline_download_url(
     meta.audio_file = audio_file;
 
     fs::write(&audio_path, &bytes).map_err(|e| format!("Failed to write audio file: {e}"))?;
+    embed_lofty_tags(&audio_path, &meta);
+    if let Ok(m) = fs::metadata(&audio_path) {
+        meta.size_bytes = m.len();
+    }
     let meta_json = serde_json::to_string(&meta).map_err(|e| format!("Failed to serialize metadata: {e}"))?;
     fs::write(&meta_path, meta_json).map_err(|e| format!("Failed to write metadata file: {e}"))?;
 
     Ok(meta)
+}
+
+fn embed_lofty_tags(audio_path: &std::path::Path, meta: &OfflineMeta) {
+    use lofty::config::WriteOptions;
+    use lofty::file::AudioFile;
+    use lofty::picture::{MimeType, Picture, PictureType};
+    use lofty::prelude::{Accessor, TaggedFileExt};
+    use lofty::probe::Probe;
+    use lofty::tag::Tag;
+
+    let Ok(mut tagged) = Probe::open(audio_path).and_then(|p| p.read()) else {
+        return;
+    };
+    let tag_type = tagged.primary_tag_type();
+    if tagged.tag(tag_type).is_none() {
+        tagged.insert_tag(Tag::new(tag_type));
+    }
+    let Some(tag) = tagged.tag_mut(tag_type) else {
+        return;
+    };
+
+    if let Some(title) = meta.track.get("title").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        tag.set_title(title.to_string());
+    }
+    if let Some(artists) = meta.track.get("artists").and_then(|v| v.as_array()) {
+        let names: Vec<&str> = artists
+            .iter()
+            .filter_map(|a| a.get("name").and_then(|n| n.as_str()))
+            .collect();
+        if !names.is_empty() {
+            tag.set_artist(names.join(", "));
+        }
+    } else if let Some(artist) = meta.track.get("artist").and_then(|v| v.as_str()) {
+        tag.set_artist(artist.to_string());
+    }
+    if let Some(album) = meta
+        .track
+        .get("album")
+        .and_then(|v| v.get("title").or(Some(v)))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        tag.set_album(album.to_string());
+    }
+
+    if let Some(ref data_url) = meta.artwork_data_url {
+        if let Some((header, b64)) = data_url.split_once(',') {
+            if let Ok(img_bytes) = BASE64.decode(b64.as_bytes()) {
+                let mime = if header.contains("png") {
+                    MimeType::Png
+                } else {
+                    MimeType::Jpeg
+                };
+                let pic = Picture::new_unchecked(
+                    PictureType::CoverFront,
+                    Some(mime),
+                    None,
+                    img_bytes,
+                );
+                tag.set_picture(0, pic);
+            }
+        }
+    }
+
+    let _ = tagged.save_to_path(audio_path, WriteOptions::default());
 }

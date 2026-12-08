@@ -251,6 +251,7 @@ export class DesktopAudioElement implements NativeDeckBridgeTarget {
     autoplay = true,
     durationHint?: number,
     headers: Record<string, string> = {},
+    loudnessDb?: number | null,
   ): Promise<void> {
     return this.startNativeLoad({
       url,
@@ -259,6 +260,7 @@ export class DesktopAudioElement implements NativeDeckBridgeTarget {
       startSec,
       autoplay,
       ...(durationHint && Number.isFinite(durationHint) ? { durationHint } : {}),
+      ...(loudnessDb != null && Number.isFinite(loudnessDb) ? { loudnessDb } : {}),
     });
   }
 

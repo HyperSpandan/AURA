@@ -49,20 +49,27 @@ export default function LibraryHomePage() {
   }, [recentQuery.data]);
 
   const likedTracksCount = useMemo(() => {
+    const ytmTracks = likedPlaylistQuery.data?.pages.flatMap((page) => page.tracks) ?? [];
     const meta = likedPlaylistQuery.data?.pages[0]?.header?.meta;
     const match = meta?.match(/(\d+)\s+(?:tracks|songs)/i);
-    let count = match?.[1] ? parseInt(match[1], 10) : (likedPlaylistQuery.data?.pages.flatMap((page) => page.tracks).length || 71);
+    let count =
+      likedPlaylistQuery.data && !likedPlaylistQuery.hasNextPage
+        ? ytmTracks.length
+        : match?.[1]
+          ? parseInt(match[1], 10)
+          : ytmTracks.length || 0;
     if (spotifySignedIn && spotifyRows.rows.length > 0) {
-      count += spotifyRows.rows.filter((t) => !t.unavailable).length;
+      const seen = new Set(ytmTracks.map((t) => t.videoId));
+      count += spotifyRows.rows.filter((t) => !t.unavailable && !seen.has(t.videoId)).length;
     }
     return count;
-  }, [likedPlaylistQuery.data, spotifySignedIn, spotifyRows.rows]);
+  }, [likedPlaylistQuery.data, likedPlaylistQuery.hasNextPage, spotifySignedIn, spotifyRows.rows]);
 
   const userName = useMemo(() => {
     if (ytAuth.state === 'ready' && ytAuth.auth.active?.name) {
       return ytAuth.auth.active.name;
     }
-    return 'Spandan Gamer';
+    return 'AURA Listener';
   }, [ytAuth]);
 
   // Compute replay stats from listening history + recent tracks
@@ -70,7 +77,20 @@ export default function LibraryHomePage() {
     return computeReplay(recentTracks);
   }, [recentTracks]);
 
-  const memberSince = '11/26';
+  const memberSince = useMemo(() => {
+    const fallback = (() => {
+      const d = new Date();
+      return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getFullYear()).slice(-2)}`;
+    })();
+    try {
+      const stored = localStorage.getItem('aura:member-since');
+      if (stored) return stored;
+      localStorage.setItem('aura:member-since', fallback);
+      return fallback;
+    } catch {
+      return fallback;
+    }
+  }, []);
 
   const userPlaylists: MusicItem[] = useMemo(() => {
     const lists: MusicItem[] = [];
