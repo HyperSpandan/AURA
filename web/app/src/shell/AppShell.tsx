@@ -129,9 +129,11 @@ export function AppShell() {
       const action = detail.data?.action;
       if (action === 'player.toggle') void usePlayer.getState().togglePlay();
       else if (action === 'player.play') {
-        if (usePlayer.getState().status !== 'playing') void usePlayer.getState().togglePlay();
+        const audio = document.querySelector('audio');
+        if (usePlayer.getState().status !== 'playing' || audio?.paused) void usePlayer.getState().togglePlay();
       } else if (action === 'player.pause') {
-        if (usePlayer.getState().status === 'playing') void usePlayer.getState().togglePlay();
+        const audio = document.querySelector('audio');
+        if (usePlayer.getState().status === 'playing' || audio?.paused === false) void usePlayer.getState().togglePlay();
       } else if (action === 'player.seek' && typeof detail.data?.timeSec === 'number') {
         usePlayer.getState().seek(detail.data.timeSec);
       } else if (action === 'player.next') void usePlayer.getState().next();

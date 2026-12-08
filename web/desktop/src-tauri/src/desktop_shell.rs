@@ -528,24 +528,31 @@ pub fn setup_menu_and_tray(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn setup_global_media_shortcuts(app: &AppHandle) {
-    let play_pause = Shortcut::new(None, Code::MediaPlayPause);
-    let next = Shortcut::new(None, Code::MediaTrackNext);
-    let prev = Shortcut::new(None, Code::MediaTrackPrevious);
+    // On macOS, MPRemoteCommandCenter (via souvlaki in media_controls.rs) handles F7/F8/F9
+    // media keys natively; registering global shortcuts for them on macOS double-fires Toggle.
+    #[cfg(not(target_os = "macos"))]
+    {
+        let play_pause = Shortcut::new(None, Code::MediaPlayPause);
+        let next = Shortcut::new(None, Code::MediaTrackNext);
+        let prev = Shortcut::new(None, Code::MediaTrackPrevious);
 
-    let gs = app.global_shortcut();
-    let _ = gs.on_shortcut(play_pause, |app_handle, _shortcut, event| {
-        if event.state() == ShortcutState::Pressed {
-            emit_desktop_action(app_handle, "player.toggle");
-        }
-    });
-    let _ = gs.on_shortcut(next, |app_handle, _shortcut, event| {
-        if event.state() == ShortcutState::Pressed {
-            emit_desktop_action(app_handle, "player.next");
-        }
-    });
-    let _ = gs.on_shortcut(prev, |app_handle, _shortcut, event| {
-        if event.state() == ShortcutState::Pressed {
-            emit_desktop_action(app_handle, "player.prev");
-        }
-    });
+        let gs = app.global_shortcut();
+        let _ = gs.on_shortcut(play_pause, |app_handle, _shortcut, event| {
+            if event.state() == ShortcutState::Pressed {
+                emit_desktop_action(app_handle, "player.toggle");
+            }
+        });
+        let _ = gs.on_shortcut(next, |app_handle, _shortcut, event| {
+            if event.state() == ShortcutState::Pressed {
+                emit_desktop_action(app_handle, "player.next");
+            }
+        });
+        let _ = gs.on_shortcut(prev, |app_handle, _shortcut, event| {
+            if event.state() == ShortcutState::Pressed {
+                emit_desktop_action(app_handle, "player.prev");
+            }
+        });
+    }
+    #[cfg(target_os = "macos")]
+    let _ = app;
 }

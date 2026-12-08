@@ -155,21 +155,12 @@ impl MediaControlsService {
 fn handle_os_media_event(app: &AppHandle, event: MediaControlEvent) {
     match event {
         MediaControlEvent::Play => {
-            if let Some(svc) = app.try_state::<NativeAudioService>() {
-                svc.resume_active_if_paused();
-            }
             emit_bridge_event(app, "desktop.action", &json!({ "action": "player.play" }));
         }
         MediaControlEvent::Pause => {
-            if let Some(svc) = app.try_state::<NativeAudioService>() {
-                svc.pause_active();
-            }
             emit_bridge_event(app, "desktop.action", &json!({ "action": "player.pause" }));
         }
         MediaControlEvent::Toggle => {
-            if let Some(svc) = app.try_state::<NativeAudioService>() {
-                svc.toggle_active();
-            }
             emit_bridge_event(app, "desktop.action", &json!({ "action": "player.toggle" }));
         }
         MediaControlEvent::Next => {
@@ -179,9 +170,6 @@ fn handle_os_media_event(app: &AppHandle, event: MediaControlEvent) {
             emit_bridge_event(app, "desktop.action", &json!({ "action": "player.prev" }));
         }
         MediaControlEvent::Stop => {
-            if let Some(svc) = app.try_state::<NativeAudioService>() {
-                svc.pause_active();
-            }
             emit_bridge_event(app, "desktop.action", &json!({ "action": "player.pause" }));
         }
         MediaControlEvent::SetPosition(MediaPosition(dur)) => {
