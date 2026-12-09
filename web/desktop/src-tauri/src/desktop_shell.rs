@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Position, Size, WindowEvent};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Position, Size, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_updater::UpdaterExt;
 
@@ -88,7 +88,47 @@ pub fn restore_window_state(app: &AppHandle) {
     if saved.maximized {
         let _ = win.maximize();
     }
+    clamp_to_work_area(&win);
 }
+
+/// On Windows, frameless (`decorations: false`) windows sized to default `1280x820` or
+/// maximized via Win32 can overlap the taskbar. Clamp them to the monitor's work area.
+#[cfg(target_os = "windows")]
+fn clamp_to_work_area(win: &tauri::WebviewWindow) {
+    let Ok(Some(monitor)) = win.current_monitor().or_else(|_| win.primary_monitor()) else {
+        return;
+    };
+    let work = monitor.work_area();
+    if work.size.width == 0 || work.size.height == 0 {
+        return;
+    }
+    if win.is_maximized().unwrap_or(false) {
+        if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
+            if pos != work.position || size != work.size {
+                let _ = win.set_position(Position::Physical(work.position));
+                let _ = win.set_size(Size::Physical(work.size));
+            }
+        }
+        return;
+    }
+    if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
+        let new_w = size.width.min(work.size.width);
+        let new_h = size.height.min(work.size.height);
+        let max_x = work.position.x + (work.size.width.saturating_sub(new_w)) as i32;
+        let max_y = work.position.y + (work.size.height.saturating_sub(new_h)) as i32;
+        let new_x = pos.x.clamp(work.position.x, max_x.max(work.position.x));
+        let new_y = pos.y.clamp(work.position.y, max_y.max(work.position.y));
+        if new_w != size.width || new_h != size.height {
+            let _ = win.set_size(Size::Physical(PhysicalSize::new(new_w, new_h)));
+        }
+        if new_x != pos.x || new_y != pos.y {
+            let _ = win.set_position(Position::Physical(PhysicalPosition::new(new_x, new_y)));
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn clamp_to_work_area(_win: &tauri::WebviewWindow) {}
 
 #[cfg(target_os = "windows")]
 fn is_alt_f4_pressed() -> bool {
@@ -191,6 +231,9 @@ pub fn handle_window_event(app: &AppHandle, label: &str, event: &WindowEvent) {
                     }
                 }
                 store.save();
+            }
+            if let Some(win) = app.get_webview_window("main") {
+                clamp_to_work_area(&win);
             }
         }
         WindowEvent::Moved(pos) => {
@@ -364,6 +407,7 @@ pub fn desktop_window_control(app: AppHandle, action: String) {
                 let _ = win.unmaximize();
             } else {
                 let _ = win.maximize();
+                clamp_to_work_area(&win);
             }
         }
         "close" => {

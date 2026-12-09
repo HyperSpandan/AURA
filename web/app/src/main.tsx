@@ -17,7 +17,16 @@ createRoot(document.getElementById('root')!).render(
 );
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator && import.meta.env.PROD) {
+  const inTauri = '__TAURI_INTERNALS__' in window;
   window.addEventListener('load', () => {
+    if (inTauri) {
+      // Desktop bundles assets locally; an active SW on WebView2 (http://tauri.localhost/)
+      // can hijack navigation on subsequent launches and hit localhost:80 (e.g. IIS).
+      void navigator.serviceWorker.getRegistrations().then((regs) => {
+        for (const reg of regs) void reg.unregister();
+      });
+      return;
+    }
     const swUrl = `${import.meta.env.BASE_URL}sw.js`;
     navigator.serviceWorker
       .register(swUrl)

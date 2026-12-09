@@ -780,6 +780,9 @@ async fn bridge_call(app: AppHandle, call: BridgeCall) -> BridgeResult {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            desktop_shell::show_main_window(app);
+        }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             if let Ok(server) = tauri::async_runtime::block_on(stream_proxy::LocalLoopbackStreamServer::start()) {
