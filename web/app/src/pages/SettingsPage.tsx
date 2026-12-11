@@ -161,16 +161,22 @@ function Section({ id, title, children }: { id: string; title: string; children:
   );
 }
 
-/** Which section the reader is in: the last one whose title has passed the top quarter of the page. */
-function useCurrentSection(): string {
+/** Which section the reader is in: the last heading to pass the sticky settings navigation. */
+function useCurrentSection(): [string, (id: string) => void] {
   const [current, setCurrent] = useState(SECTIONS[0]!.id);
+  const selectedByClick = useRef<string | null>(null);
   useEffect(() => {
     const page = document.getElementById('scrollable-page');
     if (!page) return;
     let frame = 0;
     const read = () => {
       frame = 0;
-      const line = page.getBoundingClientRect().top + page.clientHeight * 0.25;
+      if (selectedByClick.current) {
+        setCurrent(selectedByClick.current);
+        return;
+      }
+      const navOffset = window.matchMedia('(max-width: 483.98px)').matches ? 128 : 88;
+      const line = page.getBoundingClientRect().top + navOffset;
       let at = SECTIONS[0]!.id;
       for (const { id } of SECTIONS) {
         const el = document.getElementById(`set-${id}`);
@@ -181,14 +187,34 @@ function useCurrentSection(): string {
       setCurrent(at);
     };
     const onScroll = () => { frame ||= requestAnimationFrame(read); };
+    const onUserScroll = (event: Event) => {
+      if (event.type === 'keydown' && !['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes((event as KeyboardEvent).key)) return;
+      if (event.type === 'pointerdown' && event.target !== page) return;
+      if (!selectedByClick.current) return;
+      selectedByClick.current = null;
+      onScroll();
+    };
     read();
     page.addEventListener('scroll', onScroll, { passive: true });
+    page.addEventListener('wheel', onUserScroll, { passive: true });
+    page.addEventListener('touchstart', onUserScroll, { passive: true });
+    page.addEventListener('pointerdown', onUserScroll, { passive: true });
+    page.addEventListener('keydown', onUserScroll);
     return () => {
       page.removeEventListener('scroll', onScroll);
+      page.removeEventListener('wheel', onUserScroll);
+      page.removeEventListener('touchstart', onUserScroll);
+      page.removeEventListener('pointerdown', onUserScroll);
+      page.removeEventListener('keydown', onUserScroll);
       cancelAnimationFrame(frame);
     };
   }, []);
-  return current;
+  const selectSection = (id: string) => {
+    selectedByClick.current = id;
+    setCurrent(id);
+    jumpTo(id);
+  };
+  return [current, selectSection];
 }
 
 function jumpTo(id: string) {
@@ -200,7 +226,7 @@ function jumpTo(id: string) {
  * The sections, twice over: a list beside the page where there's room for one,
  * chips that stick to the top where there isn't. CSS shows one or the other.
  */
-function SectionNav({ current }: { current: string }) {
+function SectionNav({ current, onSelect }: { current: string; onSelect: (id: string) => void }) {
   const chips = useRef<HTMLDivElement>(null);
   // Keeps the current chip in view as the page scrolls past sections.
   useEffect(() => {
@@ -216,7 +242,7 @@ function SectionNav({ current }: { current: string }) {
     <>
       <nav className="ot-set-side" aria-label="Settings sections">
         {SECTIONS.map(({ id, name, icon: Icon, color }) => (
-          <button key={id} aria-current={current === id || undefined} onClick={() => jumpTo(id)}>
+          <button key={id} aria-current={current === id || undefined} onClick={() => onSelect(id)}>
             <span style={{ background: color }}><Icon size={14} strokeWidth={2.4} /></span>
             {name}
           </button>
@@ -224,7 +250,7 @@ function SectionNav({ current }: { current: string }) {
       </nav>
       <div ref={chips} className="ot-set-jump" role="navigation" aria-label="Settings sections">
         {SECTIONS.map(({ id, name }) => (
-          <button key={id} aria-current={current === id || undefined} onClick={() => jumpTo(id)}>{name}</button>
+          <button key={id} aria-current={current === id || undefined} onClick={() => onSelect(id)}>{name}</button>
         ))}
       </div>
     </>
@@ -290,7 +316,7 @@ export default function SettingsPage() {
   const jioSaavn = useAddons((st) => st.jioSaavn);
   const sourcesText = [sources ? `${sources} add-on${sources === 1 ? '' : 's'}` : 'No add-ons', jioSaavn ? 'JioSaavn' : null].filter(Boolean).join(' · ');
   const present = extension.state === 'present';
-  const current = useCurrentSection();
+  const [current, selectSection] = useCurrentSection();
   const discordText = !present
     ? (isTauriDesktop() ? 'Unavailable' : 'Needs the extension')
     : discord.state === 'ready' && discord.discord.connected
@@ -306,7 +332,7 @@ export default function SettingsPage() {
       <div className="ot-set-frame">
       <PageHeader title="Settings" />
       <div className="ot-set-layout">
-        <SectionNav current={current} />
+        <SectionNav current={current} onSelect={selectSection} />
         <div className="ot-set-content">
           <ExtensionCard />
 
