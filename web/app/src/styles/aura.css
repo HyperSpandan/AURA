@@ -322,6 +322,7 @@
    Labels stay in the page for screen readers; the tooltips name each icon for everyone else. */
 @media (min-width: 484px) {
   .ot-side {
+    position: fixed;
     overflow: hidden;
     contain: layout style;
     will-change: width;
@@ -362,6 +363,9 @@
   .ot-side[data-folded='true'] :is(.ot-side-extra, .ot-side-full) { max-height: 0; opacity: 0; }
   .ot-side[data-folded='true'] .ot-side-compact { max-height: 48px; opacity: 1; }
   .ot-side[data-folded='true'] .ot-side-badge { position: absolute; top: 5px; right: 9px; width: 8px; height: 8px; padding: 0; border-radius: 50%; font-size: 0; }
+}
+.ot-player-bar[data-empty='true'] {
+  transform: translateY(calc(100% + var(--player-bottom-offset) + 32px));
 }
 :root[data-motion='false'] { transition: none !important; }
 @media (prefers-reduced-motion: reduce) { :root { transition: none !important; } .ot-side * { transition: none !important; } }
