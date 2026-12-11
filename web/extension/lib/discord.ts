@@ -446,7 +446,7 @@ export async function buildPresence(token: string, track: DiscordNowPlaying, opt
         name: fit(options.activityName.trim() || APP_NAME, TEXT_MAX),
         details: fit(rate !== 1 ? `${track.title} [${rate.toFixed(2)}x]` : track.title, TEXT_MAX),
         details_url: watchUrl,
-        state: fit(track.artist || 'Unknown artist', TEXT_MAX),
+        state: fit(`AURA ・ ${track.artist || 'Unknown artist'}`, TEXT_MAX),
         state_url: null,
         type: ACTIVITY_TYPES[options.activityType] ?? 2,
         status_display_type: options.useDetails ? 2 : 1,
