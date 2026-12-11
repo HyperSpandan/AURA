@@ -182,7 +182,8 @@ function useCurrentSection(): [string, (id: string) => void] {
         const el = document.getElementById(`set-${id}`);
         if (el && el.getBoundingClientRect().top <= line) at = id;
       }
-      
+      // At the very bottom the last sections may never reach the line; the last one is current.
+      if (page.scrollTop + page.clientHeight >= page.scrollHeight - 4) at = SECTIONS[SECTIONS.length - 1]!.id;
       setCurrent(at);
     };
     const onScroll = () => { frame ||= requestAnimationFrame(read); };
