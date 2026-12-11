@@ -261,7 +261,7 @@
   .ot-set-layout { grid-template-columns: 204px minmax(0, 680px); column-gap: 48px; }
   .ot-set-side { position: sticky; top: 24px; align-self: start; display: flex; flex-direction: column; gap: 2px; }
   .ot-set-jump { display: none !important; }
-  .ot-set-section { scroll-margin-top: 24px; }
+  .ot-set-section { scroll-margin-top: 72px; }
 }
 .ot-set-side button { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: var(--radius-nav-item); font: var(--title-3); text-align: start; transition: background-color .15s; }
 .ot-set-side button:hover { background: var(--systemQuinary); }
