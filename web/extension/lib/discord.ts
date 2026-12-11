@@ -426,7 +426,7 @@ const label = (text: string, fallback: string) => fit(!text.trim() || isLink(tex
 export async function buildPresence(token: string, track: DiscordNowPlaying, options: DiscordPresenceOptions): Promise<Presence> {
   const now = Date.now();
   const rate = track.playbackRate > 0 ? track.playbackRate : 1;
-  const watchUrl = `https://music.youtube.com/watch?v=${track.videoId}`;
+  const watchUrl = `https://hyperspandan.github.io/AURA/player/#/watch?v=${track.videoId}`;
   const buttons: [string, string][] = [];
   if (options.button1Visible) buttons.push([label(resolveVariables(options.button1Text, track), DEFAULT_BUTTON_1), watchUrl]);
   // A web address given as the second button's text is where the button goes.
