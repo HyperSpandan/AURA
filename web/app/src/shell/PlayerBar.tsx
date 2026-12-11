@@ -127,13 +127,13 @@ export function PlayerBar() {
   // Another of the person's devices playing: the bar shows and controls it (see Connect).
   const remote = useControlling();
   const nowPlaying = useShownNowPlaying();
-  const hasTrack = (nowPlaying !== null) || !!remote;
+  const hasTrack = !!nowPlaying?.videoId || !!remote?.state?.track?.id;
   const localTrack = usePlayer((s) => {
     const entry = s.queue[s.index]?.track;
     return entry && entry.videoId === s.nowPlaying?.videoId ? entry : null;
   });
   const remoteTrack = remote?.state?.track ? fromCTrack(remote.state.track) : null;
-  const currentTrack: Track | null = remoteTrack ?? localTrack ?? (nowPlaying ? {
+  const currentTrack: Track | null = remoteTrack ?? localTrack ?? (nowPlaying?.videoId ? {
     videoId: nowPlaying.videoId,
     title: nowPlaying.title,
     artists: [{ name: nowPlaying.artist, id: null }],
@@ -144,7 +144,7 @@ export function PlayerBar() {
     index: null,
     plays: null,
   } : null);
-  const videoId = nowPlaying?.videoId ?? null;
+  const videoId = nowPlaying?.videoId || null;
   const playingHere = usePlayer((s) => s.status === 'playing' || s.status === 'buffering');
   const playing = remote ? !!remote.state?.playing : playingHere;
   const hasNext = usePlayer((s) => s.index + 1 < s.queue.length || s.repeat !== 'off' || (s.autoplay && s.index >= 0)) || !!remote;
@@ -177,9 +177,10 @@ export function PlayerBar() {
     // (translate, on the compositor) rather than the row's padding growing under it.
     // Kept at opacity: 1 and constant scale so the liquid glass backdrop filter and refraction stay active during animation.
     <div
-      className={`group/bar pointer-events-none absolute right-0 bottom-(--player-bottom-offset) left-(--web-navigation-width) z-[calc(var(--z-web-chrome)-1)] flex justify-center px-5 max-sm:hidden will-change-transform transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-        hasTrack ? 'translate-y-0' : 'translate-y-[calc(100%+var(--player-bottom-offset)+32px)]'
+      className={`ot-player-bar group/bar pointer-events-none absolute right-0 bottom-(--player-bottom-offset) left-(--web-navigation-width) z-[calc(var(--z-web-chrome)-1)] flex justify-center px-5 max-sm:hidden will-change-transform transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+        hasTrack ? 'translate-y-0' : ''
       } ${fullScreen ? 'invisible pointer-events-none opacity-0' : ''}`}
+      data-empty={!hasTrack || undefined}
       data-panel-open={sidePanel !== null}
     >
       <GlassCard
