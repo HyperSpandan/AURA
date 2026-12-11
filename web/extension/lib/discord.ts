@@ -36,8 +36,9 @@ export const APPLICATION_ID: string = __DISCORD_APP_ID__;
 const GATEWAY = 'wss://gateway.discord.gg/?v=9&encoding=json';
 const API = 'https://discord.com/api/v9';
 const PROJECT_URL = 'https://github.com/HyperSpandan/AURA';
-const DEFAULT_BUTTON_1 = 'Listen on YouTube Music';
-const DEFAULT_BUTTON_2 = 'Visit AURA';
+const APP_ICON_URL = 'https://hyperspandan.github.io/AURA/icon-512.png';
+const DEFAULT_BUTTON_1 = 'Listen on AURA';
+const DEFAULT_BUTTON_2 = 'Get AURA';
 const APP_NAME = 'AURA';
 
 const INITIAL_RECONNECT_MS = 1_000;
@@ -434,8 +435,11 @@ export async function buildPresence(token: string, track: DiscordNowPlaying, opt
     buttons.push([label(resolveVariables(text, track), DEFAULT_BUTTON_2), isLink(text) ? text : PROJECT_URL]);
   }
   const art = track.artworkUrl?.startsWith('http') ? track.artworkUrl : null;
-  // An unreachable mirror keeps the raw URL, as RpcImage.ExternalImage does.
-  const largeImage = art ? ((await externalAsset(token, art)) ?? art) : null;
+  // Discord shows its small image as the app badge over the album artwork.
+  const [largeImage, smallImage] = await Promise.all([
+    art ? externalAsset(token, art) : Promise.resolve(null),
+    externalAsset(token, APP_ICON_URL),
+  ]);
   return {
     activities: [
       {
@@ -450,11 +454,13 @@ export async function buildPresence(token: string, track: DiscordNowPlaying, opt
           start: Math.round(now - track.positionMs / rate),
           end: Math.round(now + Math.max(0, track.durationMs - track.positionMs) / rate),
         },
-        assets: { large_image: largeImage, small_image: null, large_text: null, small_text: null },
+        assets: { large_image: largeImage ?? art, small_image: smallImage ?? APP_ICON_URL, large_text: null, small_text: 'AURA' },
+        // Discord needs the registered app id to resolve `mp:` external artwork, even when the
+        // user has hidden both activity buttons.
+        ...(APPLICATION_ID ? { application_id: APPLICATION_ID } : {}),
         ...(buttons.length && {
           buttons: buttons.map(([label]) => label),
           metadata: { button_urls: buttons.map(([, url]) => url) },
-          ...(APPLICATION_ID ? { application_id: APPLICATION_ID } : {}),
         }),
         url: null,
       },
